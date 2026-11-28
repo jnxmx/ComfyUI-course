@@ -1390,6 +1390,10 @@ a:focus-visible {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.pod-gpu-name.is-throttled {
+  color: var(--danger);
+  font-weight: 500;
+}
 .pod-status-wrap {
   display: inline-flex;
   align-items: center;

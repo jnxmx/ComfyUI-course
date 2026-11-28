@@ -843,7 +843,6 @@ function updateAccountBadges() {
   const hfEl = document.getElementById("status-hf-token");
   const civitaiEl = document.getElementById("status-civitai-token");
   const backupEl = document.getElementById("status-backup");
-  const comfyOrgEl = document.getElementById("status-comfy-org");
 
   const secretsByName = new Map();
   for (const s of state.accountSecrets || []) {
@@ -863,10 +862,6 @@ function updateAccountBadges() {
   const backupSecret = secretsByName.get("COMFYUI_BACKUP") || null;
   const isBackupConfigured = Boolean(backupSecret || hasLiteralTemplateEnvValue(templateEnv, "COMFYUI_BACKUP"));
   updateSecretPillElement(backupEl, "COMFYUI_BACKUP", isBackupConfigured, backupSecret);
-
-  const comfyOrgSecret = secretsByName.get("API_KEY_COMFY_ORG") || null;
-  const isComfyOrgConfigured = Boolean(comfyOrgSecret || hasLiteralTemplateEnvValue(templateEnv, "API_KEY_COMFY_ORG"));
-  updateSecretPillElement(comfyOrgEl, "API_KEY_COMFY_ORG", isComfyOrgConfigured, comfyOrgSecret);
 }
 
 /* ==========================================================================
@@ -2173,6 +2168,8 @@ function getOrCreatePodController(podId, initData = {}) {
       logsAutoCollapsed: false,
       cudaStagePassed: false,
       cudaFatalTriggered: false,
+      gpuThrottled: false,
+      gpuThrottledPct: null,
       initialProbeDone: initData.fromApiDiscovery ? !isOur : true,
       pollTimerId: null,
       pollInFlight: false,
@@ -2427,9 +2424,18 @@ function updatePodSpecsElement(ctrl, specsEl) {
 
   const techLine = document.createElement("span");
   techLine.className = "pod-specs-line";
-  const techParts = [gpuShort];
-  if (Number.isFinite(ctrl.ramGb) && ctrl.ramGb > 0) techParts.push(`${Math.round(ctrl.ramGb)} ГБ`);
-  techLine.appendChild(document.createTextNode(techParts.join(" · ")));
+  if (ctrl.gpuThrottled) {
+    const gpuSpan = document.createElement("span");
+    gpuSpan.className = "pod-gpu-name is-throttled";
+    const pctText = ctrl.gpuThrottledPct != null ? `${ctrl.gpuThrottledPct}%` : "?%";
+    gpuSpan.textContent = `${gpuShort} (ограничена до ${pctText})`;
+    techLine.appendChild(gpuSpan);
+  } else {
+    techLine.appendChild(document.createTextNode(gpuShort));
+  }
+  if (Number.isFinite(ctrl.ramGb) && ctrl.ramGb > 0) {
+    techLine.appendChild(document.createTextNode(` · ${Math.round(ctrl.ramGb)} ГБ`));
+  }
 
   if (ctrl.diskStatus === "fast") {
     techLine.appendChild(document.createTextNode(" · "));
@@ -3167,6 +3173,31 @@ function handlePodLog(ctrl, entry, deferUi = false) {
     if (card) updatePodCardElement(ctrl, card);
   }
 
+  const probeMarker = "[gpu] perf probe result:";
+  const probeIdx = line.indexOf(probeMarker);
+  if (probeIdx !== -1) {
+    try {
+      const parsed = JSON.parse(line.slice(probeIdx + probeMarker.length).trim());
+      if (parsed && (parsed.throttled === true || parsed.status === "gpu_throttled")) {
+        const pct = Number(parsed.compute_pct);
+        ctrl.gpuThrottled = true;
+        if (Number.isFinite(pct) && pct > 0) ctrl.gpuThrottledPct = Math.round(pct);
+        if (card) updatePodCardElement(ctrl, card);
+      }
+    } catch {}
+  } else if (
+    line.includes("[warn][gpu_throttle]") ||
+    line.includes("GPU HARDWARE / POWER THROTTLING DETECTED")
+  ) {
+    const pctMatch = line.match(/(\d+)%\s+of\s+normal/i);
+    ctrl.gpuThrottled = true;
+    if (pctMatch) {
+      const pct = Number(pctMatch[1]);
+      if (Number.isFinite(pct) && pct > 0) ctrl.gpuThrottledPct = Math.round(pct);
+    }
+    if (card) updatePodCardElement(ctrl, card);
+  }
+
   const isPreflightWarn = line.includes("[cuda][warn]");
   const isNotEnoughGpu =
     lowerLine.includes("not enough gpus free") ||
@@ -3536,12 +3567,10 @@ function buildPayload(candidate) {
 
   const env = {};
   if (tplId === DEFAULT_TEMPLATE.templateId) {
-    env.API_KEY_COMFY_ORG = secretRef("API_KEY_COMFY_ORG");
     env.CIVITAI_API_KEY = secretRef("CIVITAI_API_KEY");
     env.COMFYUI_BACKUP = secretRef("COMFYUI_BACKUP");
     env.HF_TOKEN = secretRef("HF_TOKEN");
   } else {
-    if (envKeys.has("API_KEY_COMFY_ORG")) env.API_KEY_COMFY_ORG = secretRef("API_KEY_COMFY_ORG");
     if (envKeys.has("CIVITAI_API_KEY")) env.CIVITAI_API_KEY = secretRef("CIVITAI_API_KEY");
     if (envKeys.has("COMFYUI_BACKUP")) env.COMFYUI_BACKUP = secretRef("COMFYUI_BACKUP");
     if ((preset?.forceHfToken && hasHfSecret) || envKeys.has("HF_TOKEN")) {
@@ -4728,19 +4757,19 @@ async function init() {
         email: "RunPod Developer API",
         checks: {
           rest: { ok: missing.length === 0, missing, allResources: missing.length === 0 },
-          graphql: { ok: Boolean(secretsRes?.ok), status: secretsRes?.status || 0, permissions: configured.length ? `${configured.length}/4` : "0/4" },
+          graphql: { ok: Boolean(secretsRes?.ok), status: secretsRes?.status || 0, permissions: configured.length ? `${configured.length}/3` : "0/3" },
           secrets: { ok: Boolean(secretsRes?.ok), status: secretsRes?.status || 0, configured }
         }
       };
       lastProbedKey = trimmed;
       renderProbeResult(data);
       if (onbGqlDesc && onbGqlStatus && authValid) {
-        const expected = ["HF_TOKEN", "CIVITAI_API_KEY", "COMFYUI_BACKUP", "API_KEY_COMFY_ORG"];
+        const expected = ["HF_TOKEN", "CIVITAI_API_KEY", "COMFYUI_BACKUP"];
         const configuredUpper = new Set(configured.map((k) => String(k || "").trim().toUpperCase()));
         const found = expected.filter((k) => configuredUpper.has(k));
         onbGqlDesc.textContent = found.length ? found.join(", ") : "Секреты не настроены (необязательно)";
-        onbGqlStatus.textContent = `${found.length}/4`;
-        setToneClass(onbGqlStatus, found.length === 4 ? "is-ok" : "is-muted");
+        onbGqlStatus.textContent = `${found.length}/3`;
+        setToneClass(onbGqlStatus, found.length === 3 ? "is-ok" : "is-muted");
       }
       if (onbHeroTitle && authValid) {
         onbHeroTitle.textContent = missing.length === 0 ? "Ключ подтверждён" : "Недостаточно прав";
