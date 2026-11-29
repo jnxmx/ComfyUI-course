@@ -1842,7 +1842,7 @@ html:has(body.gallery-page) {
 .course-page .course-preview-video {
   position: relative;
   overflow: hidden;
-  aspect-ratio: 1640 / 1080;
+  aspect-ratio: 1280 / 720;
   background: #dcded6;
 }
 
