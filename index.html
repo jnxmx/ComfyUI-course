@@ -262,31 +262,31 @@
             <h3 id="enroll-heading">Запись на&nbsp;курс</h3>
             <form id="native-enroll-form" class="enroll-form" novalidate>
                 <div class="enroll-field">
-                    <input type="text" name="8eb73bfc-99ec-48e6-bb1e-cfa23968f5aa" placeholder="Имя и фамилия (для счёта) *" required autocomplete="name">
+                    <input type="text" name="3e314874-b5df-4c21-824d-2b3f418fdcf4" placeholder="Имя и фамилия (для счёта) *" required autocomplete="name">
                 </div>
                 <div class="enroll-field">
-                    <input type="text" name="39b90825-dc9b-49ad-8788-9c62ed20032c" placeholder="Telegram *" required>
+                    <input type="text" name="c4fa8f94-6f85-4b9b-9d91-d7eac07a1488" placeholder="Telegram *" required>
                 </div>
                 <div class="enroll-field">
-                    <input type="email" name="4d6f6672-6ef2-4ed8-9b4f-11967e455884" placeholder="Email *" required autocomplete="email">
+                    <input type="email" name="4e5521c1-1fa7-4295-9408-e992c43b8560" placeholder="Email *" required autocomplete="email">
                 </div>
                 <div class="enroll-field">
                     <label class="enroll-label" for="enroll-about">Расскажите о себе и почему вас заинтересовал курс</label>
-                    <textarea id="enroll-about" name="0f0832fb-e3d6-47b0-b773-09cf31a3e524" rows="3"></textarea>
+                    <textarea id="enroll-about" name="8a2c0e9b-37a7-48a3-9415-aa69ad05838c" rows="3"></textarea>
                 </div>
                 <div class="enroll-field">
                     <label class="enroll-label" for="enroll-payment">Форма оплаты *</label>
                     <div class="enroll-select-wrap">
-                        <select id="enroll-payment" name="a07a238b-01ea-4bd1-872b-619235a4233b" required>
-                            <option value="13675a97-4278-427b-936f-e38928c10080">65 000 рублей (СБП, для РФ)</option>
-                            <option value="e695a8be-9f99-4222-aecd-7e05cf45ce36">650 € (прямой банковский перевод SEPA по IBAN — со скидкой)</option>
-                            <option value="ec1ab22c-e5e5-4474-b07a-791c9cf9b23c">670 € (карта / Apple Pay / PayPal)</option>
-                            <option value="8fbd833e-a5ed-4ae5-82ea-7490e04f25cc">75 000 рублей (оплата от юридического лица по счёту)</option>
+                        <select id="enroll-payment" name="e717f981-de21-40e5-9985-9e4efe6c5014" required>
+                            <option value="de250ec2-5cff-43f5-8ee1-c3be4c3b4ff6">65 000 рублей (СБП, для РФ)</option>
+                            <option value="79e8f921-413e-434a-b1df-fe84d73338b4">650 € (прямой банковский перевод SEPA по IBAN — со скидкой)</option>
+                            <option value="3c1002e6-cc13-4deb-acc1-4c276736f03e">670 € (карта / Apple Pay / PayPal)</option>
+                            <option value="9c122232-07d5-4ac4-aaf2-376c5965d6ae">75 000 рублей (оплата от юридического лица по счёту)</option>
                         </select>
                     </div>
                 </div>
                 <div class="enroll-field">
-                    <input type="text" name="b72e4c91-5d3a-4f82-8c19-6a3d7e2b4f10" placeholder="ИНН организации (если оплата от юрлица)">
+                    <input type="text" name="a8144d23-6c8a-4e3b-aaea-7ca40e285ad6" placeholder="ИНН организации (если оплата от юрлица)">
                 </div>
                 <div class="enroll-actions">
                     <a class="enroll-ask-inline" href="https://t.me/comfyui_course_jnx_bot" target="_blank" rel="noopener">ЗАДАТЬ ВОПРОС</a>
@@ -587,17 +587,17 @@
 
                     const fd = new FormData(nativeForm);
                     const responses = {
-                        '8eb73bfc-99ec-48e6-bb1e-cfa23968f5aa': String(fd.get('8eb73bfc-99ec-48e6-bb1e-cfa23968f5aa') || '').trim(),
-                        '39b90825-dc9b-49ad-8788-9c62ed20032c': String(fd.get('39b90825-dc9b-49ad-8788-9c62ed20032c') || '').trim(),
-                        '4d6f6672-6ef2-4ed8-9b4f-11967e455884': String(fd.get('4d6f6672-6ef2-4ed8-9b4f-11967e455884') || '').trim(),
-                        '0f0832fb-e3d6-47b0-b773-09cf31a3e524': String(fd.get('0f0832fb-e3d6-47b0-b773-09cf31a3e524') || '').trim(),
-                        'a07a238b-01ea-4bd1-872b-619235a4233b': [String(fd.get('a07a238b-01ea-4bd1-872b-619235a4233b') || '')],
-                        'b72e4c91-5d3a-4f82-8c19-6a3d7e2b4f10': String(fd.get('b72e4c91-5d3a-4f82-8c19-6a3d7e2b4f10') || '').trim(),
+                        '3e314874-b5df-4c21-824d-2b3f418fdcf4': String(fd.get('3e314874-b5df-4c21-824d-2b3f418fdcf4') || '').trim(),
+                        'c4fa8f94-6f85-4b9b-9d91-d7eac07a1488': String(fd.get('c4fa8f94-6f85-4b9b-9d91-d7eac07a1488') || '').trim(),
+                        '4e5521c1-1fa7-4295-9408-e992c43b8560': String(fd.get('4e5521c1-1fa7-4295-9408-e992c43b8560') || '').trim(),
+                        '8a2c0e9b-37a7-48a3-9415-aa69ad05838c': String(fd.get('8a2c0e9b-37a7-48a3-9415-aa69ad05838c') || '').trim(),
+                        'e717f981-de21-40e5-9985-9e4efe6c5014': [String(fd.get('e717f981-de21-40e5-9985-9e4efe6c5014') || '')],
+                        'a8144d23-6c8a-4e3b-aaea-7ca40e285ad6': String(fd.get('a8144d23-6c8a-4e3b-aaea-7ca40e285ad6') || '').trim(),
                     };
 
                     const genId = () => (crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
                     try {
-                        const res = await fetch('https://api.tally.so/forms/GxXNBo/respond', {
+                        const res = await fetch('https://api.tally.so/forms/rDP8kX/respond', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -619,7 +619,7 @@
                         syncScrollOverlays();
                     } catch (err) {
                         if (enrollError) {
-                            enrollError.innerHTML = 'Не удалось отправить форму. Вы можете <a href="https://tally.so/r/GxXNBo" target="_blank" rel="noopener">записаться по прямой ссылке</a> или написать <a href="https://t.me/comfyui_course_jnx_bot" target="_blank" rel="noopener">в Telegram-бот</a>.';
+                            enrollError.innerHTML = 'Не удалось отправить форму. Вы можете <a href="https://tally.so/r/rDP8kX" target="_blank" rel="noopener">записаться по прямой ссылке</a> или написать <a href="https://t.me/comfyui_course_jnx_bot" target="_blank" rel="noopener">в Telegram-бот</a>.';
                             enrollError.hidden = false;
                         }
                         if (submitBtn) {
