@@ -5,7 +5,8 @@ export interface Env {
   PUBLIC_URL: string;            // https://pay.yakushev.fr или https://course-payments.<acc>.workers.dev
   SITE_URL: string;              // https://course.yakushev.fr
   COURSE_TITLE: string;          // «ComfyUI для работы с нейросетями»
-  COURSE_STREAM: string;         // «5-й поток, 8 июня — 6 августа 2026»
+  COURSE_STREAM: string;         // «13 января — 17 марта 2027»
+  COURSE_START_AT?: string;      // ISO-дата предельного срока оплаты перед стартом курса (напр. 2027-01-13T23:59:59+03:00)
   BOT_USERNAME: string;          // без @
   ADMIN_CHAT_ID: string;         // твой chat id в Telegram
   GROUP_CHAT_ID: string;         // id группы курса (-100…)
@@ -88,6 +89,7 @@ export interface Order {
   claimed_at: number | null;
   paid_at: number | null;
   reminder_sent_at: number | null;
+  reminder2_sent_at: number | null;
   cancelled_at: number | null;
   receipt_url: string | null;
   invoice_number: string | null;

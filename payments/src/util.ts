@@ -50,11 +50,27 @@ export function fmtDateTime(ts: number): string {
 }
 
 export function ttlHours(env: Env, o: Pick<Order, 'payer_type'>): number {
-  return Number(o.payer_type === 'company' ? env.COMPANY_TTL_HOURS : env.PAYMENT_TTL_HOURS) || 48;
+  return Number(o.payer_type === 'company' ? env.COMPANY_TTL_HOURS : env.PAYMENT_TTL_HOURS) || 168;
+}
+
+export function courseStartDeadline(env: Env): number | null {
+  if (!env.COURSE_START_AT) return null;
+  const ms = Date.parse(env.COURSE_START_AT);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
 }
 
 export function deadline(env: Env, o: Order): number {
-  return o.created_at + ttlHours(env, o) * 3600;
+  const byTtl = o.created_at + ttlHours(env, o) * 3600;
+  const courseEnd = courseStartDeadline(env);
+  return courseEnd != null ? Math.min(byTtl, courseEnd) : byTtl;
+}
+
+export function moscowDateKey(ts: number): string {
+  return new Date(ts * 1000).toLocaleDateString('en-CA', { timeZone: 'Europe/Moscow' });
+}
+
+export function moscowHour(ts: number): number {
+  return Number(new Date(ts * 1000).toLocaleString('en-US', { timeZone: 'Europe/Moscow', hour12: false, hour: '2-digit' }));
 }
 
 export const payUrl = (env: Env, o: Order) => `${env.PUBLIC_URL}/p/${o.token}`;

@@ -43,6 +43,26 @@ function fieldValueText(f: any): string {
   return '';
 }
 
+export function classifyPaymentChoice(
+  choiceText: string,
+  companyInn: string | null,
+): { currency: Currency; payerType: PayerType; customAmountMinor: number | null } {
+  const s = choiceText.toLowerCase();
+  if (!companyInn && /€|\beur\b|евро|sepa|iban|stripe|paypal|650\s*€|670\s*€|международн/.test(s)) {
+    return { currency: 'EUR', payerType: 'person', customAmountMinor: null };
+  }
+  if (companyInn || /юр\.?\s*лиц|юридическ|организац|компан|по\s+сч[её]ту|\bооо\b|75\s*000/.test(s)) {
+    return { currency: 'RUB', payerType: 'company', customAmountMinor: null };
+  }
+  if (/€|\beur\b|евро|sepa|iban|stripe|paypal|650\s*€|670\s*€|международн/.test(s)) {
+    return { currency: 'EUR', payerType: 'person', customAmountMinor: null };
+  }
+  if (/69\s*000/.test(s)) {
+    return { currency: 'RUB', payerType: 'person', customAmountMinor: 6900000 };
+  }
+  return { currency: 'RUB', payerType: 'person', customAmountMinor: null };
+}
+
 export function parseTally(payload: any): ParsedTallySubmission | null {
   const data = payload?.data ?? payload;
   const fields: any[] = data?.fields ?? [];
@@ -94,20 +114,8 @@ export function parseTally(payload: any): ParsedTallySubmission | null {
 
   if (!email) return null;
 
-  const blob = (allChoiceText + ' ' + Object.values(flat).join(' ')).toLowerCase();
-  let payerType: PayerType = 'person';
-  let currency: Currency = 'RUB';
-  let customAmountMinor: number | null = null;
-
-  if (companyInn || /юр\.?\s*лиц|юридическ|организац|компан|по\s+сч[её]ту|\bооо\b|75\s*000/.test(blob)) {
-    payerType = 'company';
-    currency = 'RUB';
-  } else if (/€|\beur\b|евро|sepa|iban|stripe|paypal|\bес\b|европ|650\s*€|670\s*€|международн/.test(blob)) {
-    currency = 'EUR';
-    payerType = 'person';
-  } else if (/69\s*000/.test(blob)) {
-    customAmountMinor = 6900000;
-  }
+  const choiceSource = allChoiceText.trim() ? allChoiceText : Object.values(flat).join(' ');
+  const { currency, payerType, customAmountMinor } = classifyPaymentChoice(choiceSource, companyInn);
 
   return {
     responseId: data?.responseId ?? data?.submissionId ?? null,

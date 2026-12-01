@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>ComfyUI для работы с нейросетями: изображение, анимация, звук</title>
     <link rel="icon" href="favicon.ico?v=2" type="image/x-icon">
-    <link rel="stylesheet" href="styles.css?v=126">
+    <link rel="stylesheet" href="styles.css?v=127">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
     <script type="importmap">
     {
@@ -543,7 +543,7 @@
                 });
             });
 
-            // Native Tally-backed enroll form submission
+            // Native enroll form submission (direct payment backend -> Tally -> Telegram bot fallback)
             const nativeForm = document.getElementById('native-enroll-form');
             const enrollError = document.getElementById('enroll-error');
             const enrollSuccess = document.getElementById('enroll-success');
@@ -552,12 +552,20 @@
             if (nativeForm) {
                 let lastSubmitBtn = null;
                 let lastOrigText = '';
+                const defaultBotHref = 'https://t.me/comfyui_course_jnx_bot';
+                const setThankYouBotHref = (href) => {
+                    if (!enrollThankYouScreen) return;
+                    enrollThankYouScreen.querySelectorAll('a[href^="https://t.me/comfyui_course_jnx_bot"]').forEach((a) => {
+                        a.setAttribute('href', href || defaultBotHref);
+                    });
+                };
                 if (enrollThankYouBack) {
                     enrollThankYouBack.addEventListener('click', (e) => {
                         e.preventDefault();
                         document.body.classList.remove('is-enroll-submitted');
                         if (enrollThankYouScreen) enrollThankYouScreen.hidden = true;
                         if (enrollSuccess) enrollSuccess.hidden = true;
+                        setThankYouBotHref(defaultBotHref);
                         nativeForm.reset();
                         nativeForm.hidden = false;
                         if (lastSubmitBtn) {
@@ -568,6 +576,24 @@
                         syncScrollOverlays();
                     });
                 }
+
+                const fetchWithTimeout = async (url, opts, ms) => {
+                    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                    const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+                    try {
+                        return await fetch(url, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+                    } finally {
+                        if (timer) clearTimeout(timer);
+                    }
+                };
+
+                const genId = () => (crypto && crypto.randomUUID
+                    ? crypto.randomUUID()
+                    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+                        const r = (Math.random() * 16) | 0;
+                        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+                    }));
+
                 nativeForm.addEventListener('submit', async (e) => {
                     e.preventDefault();
                     if (enrollError) {
@@ -586,29 +612,75 @@
                     }
 
                     const fd = new FormData(nativeForm);
-                    const responses = {
-                        '3e314874-b5df-4c21-824d-2b3f418fdcf4': String(fd.get('3e314874-b5df-4c21-824d-2b3f418fdcf4') || '').trim(),
-                        'c4fa8f94-6f85-4b9b-9d91-d7eac07a1488': String(fd.get('c4fa8f94-6f85-4b9b-9d91-d7eac07a1488') || '').trim(),
-                        '4e5521c1-1fa7-4295-9408-e992c43b8560': String(fd.get('4e5521c1-1fa7-4295-9408-e992c43b8560') || '').trim(),
-                        '8a2c0e9b-37a7-48a3-9415-aa69ad05838c': String(fd.get('8a2c0e9b-37a7-48a3-9415-aa69ad05838c') || '').trim(),
-                        'e717f981-de21-40e5-9985-9e4efe6c5014': [String(fd.get('e717f981-de21-40e5-9985-9e4efe6c5014') || '')],
-                        'a8144d23-6c8a-4e3b-aaea-7ca40e285ad6': String(fd.get('a8144d23-6c8a-4e3b-aaea-7ca40e285ad6') || '').trim(),
-                    };
+                    const nameVal = String(fd.get('3e314874-b5df-4c21-824d-2b3f418fdcf4') || '').trim();
+                    const tgVal = String(fd.get('c4fa8f94-6f85-4b9b-9d91-d7eac07a1488') || '').trim();
+                    const emailVal = String(fd.get('4e5521c1-1fa7-4295-9408-e992c43b8560') || '').trim();
+                    const aboutVal = String(fd.get('8a2c0e9b-37a7-48a3-9415-aa69ad05838c') || '').trim();
+                    const paymentId = String(fd.get('e717f981-de21-40e5-9985-9e4efe6c5014') || '');
+                    const paymentSelect = document.getElementById('enroll-payment');
+                    const paymentText = paymentSelect && paymentSelect.selectedIndex >= 0
+                        ? String(paymentSelect.options[paymentSelect.selectedIndex].text || '').trim()
+                        : paymentId;
+                    const innVal = String(fd.get('a8144d23-6c8a-4e3b-aaea-7ca40e285ad6') || '').trim();
 
-                    const genId = () => (crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+                    let submitted = false;
+                    let botUrl = '';
+
+                    // Attempt 1: direct Worker /api/enroll (simple CORS, no preflight)
                     try {
-                        const res = await fetch('https://api.tally.so/forms/rDP8kX/respond', {
+                        const res = await fetchWithTimeout('https://comfyui-course-payments.yakushev-course.workers.dev/api/enroll', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                             body: JSON.stringify({
-                                sessionUuid: genId(),
-                                respondentUuid: genId(),
-                                responses,
-                                captchas: {},
-                                isCompleted: true,
+                                name: nameVal,
+                                telegram: tgVal,
+                                email: emailVal,
+                                about: aboutVal,
+                                paymentText,
+                                companyInn: innVal,
                             }),
-                        });
-                        if (!res.ok) throw new Error('HTTP ' + res.status);
+                        }, 4500);
+                        if (res.ok) {
+                            const data = await res.json();
+                            if (data && data.ok) {
+                                submitted = true;
+                                if (data.botUrl) botUrl = String(data.botUrl);
+                            }
+                        }
+                    } catch (_) {
+                        // fall through to Tally
+                    }
+
+                    // Attempt 2: Tally form API fallback
+                    if (!submitted) {
+                        const responses = {
+                            '3e314874-b5df-4c21-824d-2b3f418fdcf4': nameVal,
+                            'c4fa8f94-6f85-4b9b-9d91-d7eac07a1488': tgVal,
+                            '4e5521c1-1fa7-4295-9408-e992c43b8560': emailVal,
+                            '8a2c0e9b-37a7-48a3-9415-aa69ad05838c': aboutVal,
+                            'e717f981-de21-40e5-9985-9e4efe6c5014': [paymentId],
+                            'a8144d23-6c8a-4e3b-aaea-7ca40e285ad6': innVal,
+                        };
+                        try {
+                            const res = await fetchWithTimeout('https://api.tally.so/forms/rDP8kX/respond', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    sessionUuid: genId(),
+                                    respondentUuid: genId(),
+                                    responses,
+                                    captchas: {},
+                                    isCompleted: true,
+                                }),
+                            }, 4500);
+                            if (res.ok) submitted = true;
+                        } catch (_) {
+                            // fall through to Telegram bot fallback
+                        }
+                    }
+
+                    if (submitted) {
+                        setThankYouBotHref(botUrl || defaultBotHref);
                         nativeForm.hidden = true;
                         if (enrollThankYouScreen) {
                             enrollThankYouScreen.hidden = false;
@@ -617,15 +689,38 @@
                             enrollSuccess.hidden = false;
                         }
                         syncScrollOverlays();
-                    } catch (err) {
-                        if (enrollError) {
-                            enrollError.innerHTML = 'Не удалось отправить форму. Вы можете <a href="https://tally.so/r/rDP8kX" target="_blank" rel="noopener">записаться по прямой ссылке</a> или написать <a href="https://t.me/comfyui_course_jnx_bot" target="_blank" rel="noopener">в Telegram-бот</a>.';
-                            enrollError.hidden = false;
-                        }
-                        if (submitBtn) {
-                            submitBtn.disabled = false;
-                            submitBtn.textContent = origText;
-                        }
+                        return;
+                    }
+
+                    if (enrollError) {
+                        const tgLines = [
+                            '📝 Заявка на курс ComfyUI',
+                            `Имя: ${nameVal}`,
+                            `Telegram: ${tgVal}`,
+                            `Email: ${emailVal}`,
+                            `Оплата: ${paymentText}`,
+                        ];
+                        if (innVal) tgLines.push(`ИНН: ${innVal}`);
+                        if (aboutVal) tgLines.push(`О себе: ${aboutVal}`);
+                        const tgHref = `${defaultBotHref}?text=${encodeURIComponent(tgLines.join('\n'))}`;
+
+                        enrollError.textContent = '';
+                        enrollError.appendChild(document.createTextNode(
+                            'Не удалось отправить форму напрямую (без VPN в РФ соединение с сервером заявок может блокироваться провайдером). Нажмите кнопку ниже — откроется Telegram-бот курса с уже заполненной заявкой, просто нажмите «Отправить», и бот сразу оформит запись и пришлёт реквизиты:',
+                        ));
+                        enrollError.appendChild(document.createElement('br'));
+                        const btn = document.createElement('a');
+                        btn.className = 'enroll-tg-fallback-btn';
+                        btn.href = tgHref;
+                        btn.target = '_blank';
+                        btn.rel = 'noopener';
+                        btn.textContent = 'Завершить запись в Telegram →';
+                        enrollError.appendChild(btn);
+                        enrollError.hidden = false;
+                    }
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = origText;
                     }
                 });
             }

@@ -2202,6 +2202,21 @@ html:has(body.gallery-page) {
   color: #f2ebe5;
 }
 
+.course-page .enroll-error a.enroll-tg-fallback-btn {
+  display: inline-block;
+  margin-top: 0.75rem;
+  padding: 0.6em 1.15em;
+  background-color: #f2ebe5;
+  color: #b81d24;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 8px;
+}
+
+.course-page .enroll-error a.enroll-tg-fallback-btn:hover {
+  opacity: 0.92;
+}
+
 .course-page .enroll-success p {
   color: #f2ebe5;
   margin-bottom: 0.85rem;

@@ -16,11 +16,13 @@ import {
   transitionStatus,
   updateOrder,
 } from './db';
+import { onOrderCreated, submitEnrollment } from './enroll';
 import { actMail, cancelledMail, paidMail, receiptMail, sendMail, type Attachment } from './mail';
-import { buildEuInvoicePdf, buildRuCompanyActPdf } from './pdf';
+import { buildEuInvoicePdf, buildRuCompanyActPdf, buildRuCompanyInvoicePdf } from './pdf';
+import { createStripeCheckout } from './stripe';
 import { createJoinLink, kb, sendAdmin, sendDocument, sendMessage, tg } from './telegram';
 import type { Env, Method, Order } from './types';
-import { botStartUrl, cleanTgHandle, escapeHtml, fmtDate, money, now, orderLabel, payUrl, SERVICE_NAME_RU } from './util';
+import { botStartUrl, cleanTgHandle, deadline, escapeHtml, fmtDate, fmtDateTime, money, now, orderLabel, payUrl, SERVICE_NAME_RU } from './util';
 
 const h = escapeHtml;
 
@@ -104,8 +106,90 @@ export function adminOrderText(env: Env, o: Order, title = '🆕 Заявка'):
   if (o.telegram) lines.push(`Telegram (из формы): ${h(o.telegram)}`);
   if (o.tg_user_id) lines.push(`Telegram ID: <a href="tg://user?id=${o.tg_user_id}">${o.tg_user_id}</a>`);
   if (o.company_inn) lines.push(`Юрлицо: <b>${h(o.company_name ?? '')}</b> (ИНН <code>${h(o.company_inn)}</code>${o.company_kpp ? `, КПП <code>${h(o.company_kpp)}</code>` : ''})`);
+  if (o.raw_fields) {
+    try {
+      const raw = JSON.parse(o.raw_fields) as Record<string, string>;
+      const about = raw['Расскажите о себе и почему вас заинтересовал курс'] || raw['О себе'] || '';
+      if (about) lines.push(`О себе: ${h(about.slice(0, 500))}`);
+    } catch {
+      // ignore invalid JSON
+    }
+  }
   lines.push(`<a href="${payUrl(env, o)}">Страница оплаты</a>`);
   return lines.join('\n');
+}
+
+export async function sendStudentOrderPaymentInfo(env: Env, chatId: number, o: Order): Promise<void> {
+  const dl = fmtDateTime(deadline(env, o));
+  if (o.currency === 'RUB' && o.payer_type === 'person') {
+    const text = [
+      `Заказ <b>${h(o.code)}</b> создан! Место на курсе «${h(env.COURSE_TITLE)}» (${h(env.COURSE_STREAM)}) закреплено до <b>${h(dl)}</b>.`,
+      ``,
+      `<b>Оплата переводом по СБП:</b>`,
+      `• Сумма: <code>${money(o.amount, 'RUB')}</code>`,
+      `• Телефон: <code>${h(env.RU_SBP_PHONE)}</code>`,
+      `• Банк получателя: ${h(env.RU_SBP_BANK)}`,
+      `• Получатель: ${h(env.RU_PAYEE_NAME)}`,
+      `• Комментарий к переводу: <code>Оплата курса по ComfyUI</code>`,
+      ``,
+      `После перевода нажмите кнопку <b>«✅ Я перевёл(а)»</b> ниже. Любой вопрос можно написать прямо в этот чат.`,
+    ].join('\n');
+    const rows: { text: string; data?: string; url?: string }[][] = [];
+    if (o.status === 'pending') rows.push([{ text: `✅ Я перевёл(а) ${money(o.amount, 'RUB')}`, data: `uclaim:${o.id}` }]);
+    rows.push([{ text: 'Страница заказа и реквизиты', url: payUrl(env, o) }]);
+    await sendMessage(env, chatId, text, kb(rows));
+    return;
+  }
+
+  if (o.currency === 'RUB' && o.payer_type === 'company') {
+    const text = [
+      `Заказ <b>${h(o.code)}</b> для <b>${h(o.company_name ?? `ИНН ${o.company_inn ?? ''}`)}</b> создан! Счёт действителен до <b>${h(dl)}</b>.`,
+      ``,
+      `<b>Реквизиты для оплаты (без НДС, НПД):</b>`,
+      `• Сумма: <code>${money(o.amount, 'RUB')}</code>`,
+      `• Получатель: ${h(env.RU_PAYEE_NAME)} (ИНН <code>${h(env.RU_INN)}</code>)`,
+      `• Счёт: <code>${h(env.RU_ACCOUNT)}</code>`,
+      `• Банк: ${h(env.RU_BANK_NAME)}, БИК <code>${h(env.RU_BIC)}</code>, к/с <code>${h(env.RU_CORR_ACCOUNT)}</code>`,
+      `• Назначение платежа: <code>Оплата по счёту № ${h(o.code)} за курс. Без НДС</code>`,
+      ``,
+      `PDF-счёт отправляю следующим сообщением. После отправки платежа нажмите кнопку ниже.`,
+    ].join('\n');
+    const rows: { text: string; data?: string; url?: string }[][] = [];
+    if (o.status === 'pending') rows.push([{ text: '✅ Платёжное поручение отправлено', data: `uclaim:${o.id}` }]);
+    rows.push([{ text: 'Страница заказа и реквизиты', url: payUrl(env, o) }]);
+    await sendMessage(env, chatId, text, kb(rows));
+    const pdf = await buildRuCompanyInvoicePdf(env, o);
+    await sendDocument(env, chatId, `Schet-${o.code}.pdf`, pdf, `Счёт-договор № ${h(o.code)}`);
+    return;
+  }
+
+  const cardEur = money(Number(env.PRICE_EUR_CARD), 'EUR');
+  const ibanEur = money(Number(env.PRICE_EUR_IBAN), 'EUR');
+  const text = [
+    `Заказ <b>${h(o.code)}</b> создан! Место на курсе «${h(env.COURSE_TITLE)}» (${h(env.COURSE_STREAM)}) закреплено до <b>${h(dl)}</b>.`,
+    ``,
+    `<b>Вариант 1 — Карта / Apple Pay / Google Pay / PayPal · ${cardEur}</b>`,
+    `Мгновенное подтверждение и автоматический доступ в группу.`,
+    ``,
+    `<b>Вариант 2 — Прямой SEPA-перевод по IBAN · ${ibanEur} (скидка)</b>`,
+    `• Получатель: ${h(env.FR_NAME)}`,
+    `• IBAN: <code>${h(env.FR_IBAN)}</code>`,
+    `• BIC / Банк: <code>${h(env.FR_BIC)}</code> (${h(env.FR_BANK_NAME)})`,
+    `• Référence (обязательно): <code>${h(o.code)}</code>`,
+    ``,
+    `Проформа-инвойс (Devis) во вложении ниже. Выберите удобный способ кнопками:`,
+  ].join('\n');
+  const rows: { text: string; data?: string; url?: string }[][] = [];
+  if (o.status !== 'paid' && env.STRIPE_SECRET_KEY) {
+    rows.push([{ text: `💳 Оплатить ${cardEur} онлайн (карта / PayPal)`, data: `ustripe:${o.id}` }]);
+  }
+  if (o.status === 'pending') {
+    rows.push([{ text: `✅ Я отправил(а) SEPA-перевод (${ibanEur})`, data: `uclaim:${o.id}` }]);
+  }
+  rows.push([{ text: 'Страница заказа и реквизиты', url: payUrl(env, o) }]);
+  await sendMessage(env, chatId, text, kb(rows));
+  const pdf = await buildEuInvoicePdf(env, o, false);
+  await sendDocument(env, chatId, `Devis-${o.code}.pdf`, pdf, `Proforma / Devis № ${h(o.code)}`);
 }
 
 /** Идемпотентное подтверждение оплаты: вызывается кнопкой в боте или вебхуком Stripe */
@@ -244,6 +328,29 @@ async function handleCallback(env: Env, cq: any): Promise<void> {
     return;
   }
 
+  // Студент нажал «Оплатить картой / PayPal (Stripe)» в боте
+  if (data.startsWith('ustripe:')) {
+    const o = await getOrderById(env, Number(data.slice(8)));
+    if (!o) return void (await answer('Заказ не найден'));
+    if (o.status === 'paid') return void (await answer('Заказ уже оплачен'));
+    if (o.currency !== 'EUR') return void (await answer('Доступно только для оплаты в EUR'));
+    await answer('Создаю ссылку на оплату…');
+    const sess = await createStripeCheckout(env, o);
+    if (!sess) {
+      await sendMessage(env, cq.from.id, 'Не удалось создать ссылку на оплату картой. Попробуйте SEPA-перевод или напишите сюда — Иван поможет.');
+      return;
+    }
+    await updateOrder(env, o.id, { stripe_session_id: sess.id });
+    const cardEur = money(Number(env.PRICE_EUR_CARD), 'EUR');
+    await sendMessage(
+      env,
+      cq.from.id,
+      `Ссылка на оплату заказа <b>${h(o.code)}</b> (${cardEur}) через Stripe (карта / Apple Pay / PayPal):`,
+      kb([[{ text: `💳 Перейти к оплате ${cardEur} →`, url: sess.url }]]),
+    );
+    return;
+  }
+
   // Остальные кнопки — только для тебя
   if (fromId !== String(env.ADMIN_CHAT_ID)) return void (await answer('Недоступно'));
 
@@ -337,15 +444,15 @@ async function handleMessage(env: Env, msg: any): Promise<void> {
           );
           return;
         }
-        await sendMessage(
-          env,
-          msg.from.id,
-          `Заказ <b>${h(o.code)}</b> (${money(o.amount, o.currency)}) привязан к вашему Telegram.\nКак только оплата подтвердится, сюда придёт персональная ссылка в группу курса.\n\nЛюбой вопрос по курсу или оплате можно написать прямо в этот чат — я передам его Ивану.`,
-          kb([
-            [{ text: 'Страница оплаты и реквизиты', url: payUrl(env, o) }],
-            ...(o.status === 'pending' ? [[{ text: '✅ Я оплатил(а)', data: `uclaim:${o.id}` }]] : []),
-          ]),
-        );
+        if (o.status === 'cancelled') {
+          await sendMessage(
+            env,
+            msg.from.id,
+            `Заявка <b>${h(o.code)}</b> отменена, так как срок оплаты истёк. Зарегистрируйтесь заново на сайте или напишите сюда, если вы уже оплатили.`,
+          );
+          return;
+        }
+        await sendStudentOrderPaymentInfo(env, msg.from.id, o);
         return;
       }
     }
@@ -353,6 +460,79 @@ async function handleMessage(env: Env, msg: any): Promise<void> {
       env,
       msg.from.id,
       `Здравствуйте! Это бот курса «${h(env.COURSE_TITLE)}».\n\nНапишите сюда ваш вопрос (текстом, фото или файлом) — я передам его Ивану, и ответ придёт в этот же чат.`,
+    );
+    return;
+  }
+
+  // Автоматическая регистрация из предзаполненного сообщения (fallback при блокировке сайта/API)
+  const emailMatch = text.match(/[^\s@]+@[^\s@]+\.[^\s@]+/);
+  if (/^(?:📝\s*)?Заявка на курс\b/i.test(text) && emailMatch) {
+    const lines = text.split(/\r?\n/);
+    let name: string | null = null;
+    let telegram: string | null = null;
+    let email = emailMatch[0].toLowerCase();
+    let payment = '';
+    let inn: string | null = null;
+    let about = '';
+    let inAbout = false;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        if (inAbout) about += '\n';
+        continue;
+      }
+      if (inAbout) {
+        about += (about ? '\n' : '') + line;
+        continue;
+      }
+      if (/^Имя:\s*/i.test(line)) name = line.replace(/^Имя:\s*/i, '').trim() || null;
+      else if (/^Telegram:\s*/i.test(line)) telegram = line.replace(/^Telegram:\s*/i, '').trim() || null;
+      else if (/^Email:\s*/i.test(line)) {
+        const em = line.replace(/^Email:\s*/i, '').match(/[^\s@]+@[^\s@]+\.[^\s@]+/);
+        if (em) email = em[0].toLowerCase();
+      } else if (/^Оплата:\s*/i.test(line)) payment = line.replace(/^Оплата:\s*/i, '').trim();
+      else if (/^ИНН:\s*/i.test(line)) inn = line.replace(/^ИНН:\s*/i, '').trim() || null;
+      else if (/^О себе:\s*/i.test(line)) {
+        inAbout = true;
+        about = line.replace(/^О себе:\s*/i, '').trim();
+      }
+    }
+
+    if (!telegram && msg.from?.username) telegram = `@${msg.from.username}`;
+    if (!name) {
+      const fallbackName = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').trim();
+      name = fallbackName || null;
+    }
+
+    const flat: Record<string, string> = {};
+    if (name) flat['Имя и фамилия (для счёта)'] = name;
+    if (telegram) flat['Telegram'] = telegram;
+    flat['Email'] = email;
+    if (about.trim()) flat['Расскажите о себе и почему вас заинтересовал курс'] = about.trim();
+    if (payment) flat['Форма оплаты'] = payment;
+    if (inn) flat['ИНН организации (если оплата от юрлица)'] = inn;
+
+    const { order, duplicate } = await submitEnrollment(env, {
+      name,
+      email,
+      telegram,
+      paymentChoiceText: payment,
+      companyInn: inn,
+      rawFields: JSON.stringify(flat),
+      tgUserId: msg.from.id,
+    });
+
+    if (!duplicate) {
+      await onOrderCreated(env, order);
+    }
+    await sendStudentOrderPaymentInfo(env, msg.from.id, order);
+    await sendMessage(
+      env,
+      msg.from.id,
+      duplicate
+        ? `Найдена ваша активная заявка <b>${h(order.code)}</b>. Копия письма и инструкция продублированы на <code>${h(order.email)}</code>.`
+        : `Копия письма и все реквизиты также отправлены на вашу почту <code>${h(order.email)}</code>.`,
     );
     return;
   }

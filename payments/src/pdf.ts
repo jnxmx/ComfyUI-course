@@ -52,6 +52,19 @@ export function qrSvg(data: string, size = 180): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${n + 4} ${n + 4}" width="${size}" height="${size}" shape-rendering="crispEdges"><rect x="-2" y="-2" width="${n + 4}" height="${n + 4}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
 }
 
+function safeText(font: any, s: string): string {
+  let out = '';
+  for (const ch of s) {
+    try {
+      font.encodeText(ch);
+      out += ch;
+    } catch {
+      // skip unsupported glyph (e.g. emoji)
+    }
+  }
+  return out;
+}
+
 async function initDoc() {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
@@ -81,11 +94,12 @@ export async function buildRuCompanyInvoicePdf(env: Env, o: Order): Promise<Uint
   let y = 800;
   const text = (s: string, opts: { x?: number; size?: number; b?: boolean; color?: [number, number, number] } = {}) => {
     const size = opts.size ?? 10;
-    page.drawText(s, {
+    const font = opts.b ? bold : regular;
+    page.drawText(safeText(font, s), {
       x: opts.x ?? M,
       y,
       size,
-      font: opts.b ? bold : regular,
+      font,
       color: opts.color ? rgb(...opts.color) : rgb(0.08, 0.08, 0.08),
     });
   };
@@ -161,7 +175,8 @@ export async function buildRuCompanyActPdf(env: Env, o: Order): Promise<Uint8Arr
   const M = 44;
   let y = 790;
   const text = (s: string, opts: { x?: number; size?: number; b?: boolean } = {}) => {
-    page.drawText(s, { x: opts.x ?? M, y, size: opts.size ?? 10, font: opts.b ? bold : regular, color: rgb(0.08, 0.08, 0.08) });
+    const font = opts.b ? bold : regular;
+    page.drawText(safeText(font, s), { x: opts.x ?? M, y, size: opts.size ?? 10, font, color: rgb(0.08, 0.08, 0.08) });
   };
   const line = (dy = 15) => { y -= dy; };
   const hr = () => { page.drawLine({ start: { x: M, y }, end: { x: 595 - M, y }, thickness: 0.6, color: rgb(0.75, 0.75, 0.75) }); y -= 12; };
@@ -193,11 +208,12 @@ export async function buildEuInvoicePdf(env: Env, o: Order, paid: boolean): Prom
   const M = 44;
   let y = 795;
   const text = (s: string, opts: { x?: number; size?: number; b?: boolean; color?: [number, number, number] } = {}) => {
-    page.drawText(s, {
+    const font = opts.b ? bold : regular;
+    page.drawText(safeText(font, s), {
       x: opts.x ?? M,
       y,
       size: opts.size ?? 10,
-      font: opts.b ? bold : regular,
+      font,
       color: opts.color ? rgb(...opts.color) : rgb(0.08, 0.08, 0.08),
     });
   };

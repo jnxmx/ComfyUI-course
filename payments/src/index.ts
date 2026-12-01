@@ -1,14 +1,20 @@
-import { adminOrderKb, adminOrderText, confirmOrderPaid, handleTelegramWebhook, markOrderClaimed } from './bot';
-import { lookupByInn } from './dadata';
-import { createOrder, getOrderByToken, getOrderByTallyId, listOpenOrders, transitionStatus, updateOrder } from './db';
-import { cancelledMail, orderCreatedMail, reminderMail, sendMail, type Attachment } from './mail';
+import { confirmOrderPaid, handleTelegramWebhook, markOrderClaimed } from './bot';
+import { getOrderByToken, listOpenOrders, transitionStatus, updateOrder } from './db';
+import { onOrderCreated, submitEnrollment } from './enroll';
+import { cancelledMail, finalReminderMail, reminderMail, sendMail } from './mail';
 import { renderOrderPage } from './pages';
 import { buildEuInvoicePdf, buildRuCompanyActPdf, buildRuCompanyInvoicePdf } from './pdf';
 import { createStripeCheckout, verifyStripeWebhook } from './stripe';
 import { parseTally, verifyTallySignature } from './tally';
-import { sendAdmin, sendDocument, sendMessage, tg } from './telegram';
-import type { Env, Order } from './types';
-import { deadline, escapeHtml, now, payUrl, timingSafeEqual } from './util';
+import { sendAdmin, sendMessage, tg } from './telegram';
+import type { Env } from './types';
+import { botStartUrl, deadline, escapeHtml, moscowDateKey, moscowHour, now, payUrl, timingSafeEqual } from './util';
+
+const corsHeaders = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'POST, GET, OPTIONS',
+  'access-control-allow-headers': 'content-type',
+};
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -32,7 +38,53 @@ export default {
         return Response.json({ ok: true, webhook: wh });
       }
 
-      // 2. Вебхук Tally (регистрация на курс)
+      // 2. Прямая регистрация с сайта (CORS, основной канал без Tally)
+      if (path === '/api/enroll' && req.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+      if (path === '/api/enroll' && req.method === 'POST') {
+        let body: any;
+        try {
+          body = JSON.parse(await req.text());
+        } catch {
+          return Response.json({ ok: false, error: 'invalid_json' }, { status: 400, headers: corsHeaders });
+        }
+        const email = String(body?.email ?? '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return Response.json({ ok: false, error: 'invalid_email' }, { status: 400, headers: corsHeaders });
+        }
+        const name = String(body?.name ?? '').trim() || null;
+        const telegram = String(body?.telegram ?? '').trim() || null;
+        const about = String(body?.about ?? '').trim();
+        const paymentText = String(body?.paymentText ?? body?.payment ?? '').trim();
+        const companyInn = String(body?.companyInn ?? body?.inn ?? '').trim() || null;
+
+        const flat: Record<string, string> = {};
+        if (name) flat['Имя и фамилия (для счёта)'] = name;
+        if (telegram) flat['Telegram'] = telegram;
+        flat['Email'] = email;
+        if (about) flat['Расскажите о себе и почему вас заинтересовал курс'] = about;
+        if (paymentText) flat['Форма оплаты'] = paymentText;
+        if (companyInn) flat['ИНН организации (если оплата от юрлица)'] = companyInn;
+
+        const { order, duplicate } = await submitEnrollment(env, {
+          name,
+          email,
+          telegram,
+          paymentChoiceText: paymentText,
+          companyInn,
+          rawFields: JSON.stringify(flat),
+        });
+        if (!duplicate) {
+          ctx.waitUntil(onOrderCreated(env, order));
+        }
+        return Response.json(
+          { ok: true, duplicate, code: order.code, token: order.token, url: payUrl(env, order), botUrl: botStartUrl(env, order) },
+          { headers: corsHeaders },
+        );
+      }
+
+      // 2b. Вебхук Tally (резервная регистрация на курс)
       if (path === '/webhooks/tally' && req.method === 'POST') {
         const raw = await req.text();
         if (!(await verifyTallySignature(env, raw, req.headers.get('tally-signature')))) {
@@ -41,49 +93,22 @@ export default {
         const parsed = parseTally(JSON.parse(raw));
         if (!parsed) return Response.json({ ok: true, skipped: 'no email' });
 
-        if (parsed.responseId) {
-          const existing = await getOrderByTallyId(env, parsed.responseId);
-          if (existing) return Response.json({ ok: true, duplicate: existing.code, url: payUrl(env, existing) });
-        }
-
-        let companyKpp: string | null = null;
-        let companyAddress: string | null = null;
-        let companyOgrn: string | null = null;
-        let companyName = parsed.companyName;
-        if (parsed.payerType === 'company' && parsed.companyInn) {
-          const info = await lookupByInn(env, parsed.companyInn);
-          if (info) {
-            companyName = info.name || companyName;
-            companyKpp = info.kpp;
-            companyAddress = info.address;
-            companyOgrn = info.ogrn;
-          }
-        }
-
-        const amount =
-          parsed.customAmountMinor ??
-          (parsed.currency === 'EUR'
-            ? Number(env.PRICE_EUR_IBAN)
-            : parsed.payerType === 'company'
-              ? Number(env.PRICE_RUB_COMPANY)
-              : Number(env.PRICE_RUB_PERSON));
-
-        const order = await createOrder(env, {
-          tally_response_id: parsed.responseId,
-          currency: parsed.currency,
-          payer_type: parsed.payerType,
-          amount,
+        const { order, duplicate } = await submitEnrollment(env, {
+          tallyResponseId: parsed.responseId,
           name: parsed.name,
           email: parsed.email,
           telegram: parsed.telegram,
           phone: parsed.phone,
-          company_inn: parsed.companyInn,
-          company_kpp: companyKpp,
-          company_name: companyName,
-          company_address: companyAddress,
-          company_ogrn: companyOgrn,
-          raw_fields: parsed.rawFields,
+          paymentChoiceText: '',
+          currency: parsed.currency,
+          payerType: parsed.payerType,
+          customAmountMinor: parsed.customAmountMinor,
+          companyInn: parsed.companyInn,
+          companyName: parsed.companyName,
+          rawFields: parsed.rawFields,
         });
+
+        if (duplicate) return Response.json({ ok: true, duplicate: order.code, url: payUrl(env, order) });
 
         ctx.waitUntil(onOrderCreated(env, order));
         return Response.json({ ok: true, code: order.code, url: payUrl(env, order) });
@@ -178,16 +203,15 @@ export default {
     }
   },
 
-  /** Почасовой крон: напоминание об оплате и автоотмена просроченных неоплаченных заявок */
+  /** Почасовой крон: напоминания об оплате (за 1 день и в день дедлайна) и автоотмена просроченных заявок */
   async scheduled(_ctrl: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
     const ts = now();
-    const remindSec = (Number(env.REMIND_AFTER_HOURS) || 24) * 3600;
     const open = await listOpenOrders(env);
 
     for (const o of open) {
       const dl = deadline(env, o);
 
-      // Если клиент уже нажал «Я оплатил(а)», автоматически не отменяем — только напомним тебе в бот
+      // Если клиент уже нажал «Я оплатил(а)», автоматически не отменяем
       if (ts > dl && o.status === 'pending') {
         const ok = await transitionStatus(env, o.id, ['pending'], 'cancelled', { cancelled_at: ts });
         if (ok) {
@@ -201,30 +225,30 @@ export default {
         continue;
       }
 
-      if (o.status === 'pending' && !o.reminder_sent_at && ts - o.created_at >= remindSec && dl - ts > 2 * 3600) {
+      if (o.status !== 'pending' || ts - o.created_at < 4 * 3600) continue;
+
+      const todayMsk = moscowDateKey(ts);
+      const dlDateMsk = moscowDateKey(dl);
+      const prevDateMsk = moscowDateKey(dl - 86400);
+      const hourMsk = moscowHour(ts);
+
+      // 1-е напоминание: за один день до дедлайна (за 24 ч или накануне с 10:00 МСК)
+      if (
+        !o.reminder_sent_at &&
+        todayMsk < dlDateMsk &&
+        ((dl - ts <= 24 * 3600) || (todayMsk === prevDateMsk && hourMsk >= 10))
+      ) {
         await updateOrder(env, o.id, { reminder_sent_at: ts });
         const m = reminderMail(env, o);
+        await sendMail(env, o.email, m.subject, m.body);
+      }
+
+      // 2-е напоминание: утром в день дедлайна (с 09:00 МСК), если всё ещё не оплачено
+      if (!o.reminder2_sent_at && todayMsk === dlDateMsk && hourMsk >= 9 && ts < dl) {
+        await updateOrder(env, o.id, { reminder2_sent_at: ts });
+        const m = finalReminderMail(env, o);
         await sendMail(env, o.email, m.subject, m.body);
       }
     }
   },
 };
-
-async function onOrderCreated(env: Env, o: Order): Promise<void> {
-  const attachments: Attachment[] = [];
-  if (o.payer_type === 'company') {
-    const pdf = await buildRuCompanyInvoicePdf(env, o);
-    attachments.push({ filename: `Schet-${o.code}.pdf`, bytes: pdf });
-  } else if (o.currency === 'EUR') {
-    const pdf = await buildEuInvoicePdf(env, o, false);
-    attachments.push({ filename: `Devis-${o.code}.pdf`, bytes: pdf });
-  }
-
-  const m = orderCreatedMail(env, o);
-  await sendMail(env, o.email, m.subject, m.body, attachments);
-
-  await sendAdmin(env, adminOrderText(env, o, '🆕 Новая заявка'), adminOrderKb(env, o));
-  if (attachments[0]) {
-    await sendDocument(env, env.ADMIN_CHAT_ID, attachments[0].filename, attachments[0].bytes);
-  }
-}

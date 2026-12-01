@@ -91,7 +91,7 @@ export function orderCreatedMail(env: Env, o: Order): { subject: string; body: s
         hello(o),
         `Спасибо за регистрацию на курс «${env.COURSE_TITLE}» (${env.COURSE_STREAM}). Место за вами закреплено до ${dl}.`,
         `Как оплатить — перевод по СБП:\n• Сумма: ${money(o.amount, 'RUB')}\n• Номер телефона: ${env.RU_SBP_PHONE}\n• Банк получателя: ${env.RU_SBP_BANK}\n• Получатель: ${env.RU_PAYEE_NAME}\n• Комментарий к переводу: Оплата курса по ComfyUI`,
-        `После перевода нажмите «Я оплатил(а)» на [странице заказа](${page}). Как только я подтвержу поступление, вам придёт письмо со ссылкой на группу курса в Telegram и чек.`,
+        `После перевода нажмите «Я оплатил(а)» в [Telegram-боте курса](${botStartUrl(env, o)}) или на [странице заказа](${page}). Как только я подтвержу поступление, вам придёт письмо со ссылкой на группу курса в Telegram и чек.`,
         sign(env),
       ],
     };
@@ -103,7 +103,7 @@ export function orderCreatedMail(env: Env, o: Order): { subject: string; body: s
         hello(o),
         `Во вложении счёт № ${o.code} на оплату участия в курсе «${env.COURSE_TITLE}» для ${o.company_name ?? 'вашей организации'} на сумму ${money(o.amount, 'RUB')} (без НДС, исполнитель — плательщик НПД).`,
         `Пожалуйста, укажите в назначении платежа: «Оплата по счёту № ${o.code}. Без НДС». Счёт действителен до ${dl}.`,
-        `Документы и реквизиты также доступны на [странице заказа](${page}). После оплаты вы получите чек самозанятого, а по окончании курса — акт.`,
+        `Документы, реквизиты и отметка об оплате доступны в [Telegram-боте курса](${botStartUrl(env, o)}) и на [странице заказа](${page}). После оплаты вы получите чек самозанятого, а по окончании курса — акт.`,
         sign(env),
       ],
     };
@@ -114,7 +114,7 @@ export function orderCreatedMail(env: Env, o: Order): { subject: string; body: s
       hello(o),
       `Спасибо за регистрацию на курс «${env.COURSE_TITLE}» (${env.COURSE_STREAM}). Место за вами закреплено до ${dl}.`,
       `Есть два способа оплаты:\n• ${money(Number(env.PRICE_EUR_CARD), 'EUR')} — картой, Apple Pay / Google Pay, PayPal (мгновенно).\n• ${money(Number(env.PRICE_EUR_IBAN), 'EUR')} — банковским переводом SEPA (скидка). Реквизиты и проформа-инвойс во вложении, референс платежа: ${o.code}.`,
-      `Выбрать способ и оплатить: [страница заказа](${page}).`,
+      `Выбрать способ и оплатить можно на [странице заказа](${page}) или прямо в [Telegram-боте курса](${botStartUrl(env, o)}).`,
       sign(env),
     ],
   };
@@ -122,7 +122,7 @@ export function orderCreatedMail(env: Env, o: Order): { subject: string; body: s
 
 export function paidMail(env: Env, o: Order): { subject: string; body: string[] } {
   const groupAction = o.invite_link
-    ? `Ссылка для входа в закрытую группу курса в Telegram:\n${o.invite_link}\n\nТакже вы можете подключить [Telegram-бота курса](${botStartUrl(env, o)}) для получения персональных уведомлений и связи с преподавателем.`
+    ? `Ссылка для входа в закрытую группу курса в Telegram:\n${o.invite_link}`
     : `Чтобы попасть в группу курса в Telegram, откройте бота по [этой ссылке](${botStartUrl(env, o)}) и нажмите «Start» — он сразу пришлёт приглашение в группу. Ссылка персональная, не пересылайте её.`;
 
   return {
@@ -145,9 +145,22 @@ export function reminderMail(env: Env, o: Order): { subject: string; body: strin
     subject: `Напоминание об оплате курса — ${o.code}`,
     body: [
       hello(o),
-      `Напоминаю, что место на курсе «${env.COURSE_TITLE}» закреплено за вами до ${fmtDateTime(deadline(env, o))}. После этого заявка будет автоматически отменена.`,
+      `Напоминаю, что место на курсе «${env.COURSE_TITLE}» закреплено за вами до ${fmtDateTime(deadline(env, o))} (остался один день). После этого заявка будет автоматически отменена.`,
       `Реквизиты и способы оплаты: [страница заказа](${payUrl(env, o)}).`,
       'Если вы уже оплатили — нажмите на этой странице «Я оплатил(а)», и я проверю поступление.',
+      sign(env),
+    ],
+  };
+}
+
+export function finalReminderMail(env: Env, o: Order): { subject: string; body: string[] } {
+  return {
+    subject: `Сегодня последний день оплаты курса — ${o.code}`,
+    body: [
+      hello(o),
+      `Сегодня, ${fmtDateTime(deadline(env, o))}, истекает срок оплаты по заявке ${o.code} на курс «${env.COURSE_TITLE}». Если оплата не поступит до этого времени, бронь будет автоматически снята.`,
+      `Оплатить или отметить перевод: [страница заказа](${payUrl(env, o)}).`,
+      'Если вы уже отправили платёж — обязательно нажмите на странице кнопку «Я оплатил(а)», чтобы заявка не отменилась.',
       sign(env),
     ],
   };

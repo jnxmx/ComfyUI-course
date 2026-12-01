@@ -13,6 +13,19 @@ export async function getOrderByCode(env: Env, code: string): Promise<Order | nu
 export async function getOrderByTallyId(env: Env, rid: string): Promise<Order | null> {
   return env.DB.prepare('SELECT * FROM orders WHERE tally_response_id = ?').bind(rid).first<Order>();
 }
+export async function findRecentOrderByEmail(
+  env: Env,
+  email: string,
+  currency: string,
+  payerType: string,
+  withinSec = 300,
+): Promise<Order | null> {
+  return env.DB.prepare(
+    "SELECT * FROM orders WHERE lower(email) = lower(?) AND currency = ? AND payer_type = ? AND status IN ('pending','claimed','paid') AND created_at >= ? ORDER BY id DESC LIMIT 1",
+  )
+    .bind(email.trim(), currency, payerType, now() - withinSec)
+    .first<Order>();
+}
 export async function getPaidOrderByTgUser(env: Env, userId: number): Promise<Order | null> {
   return env.DB.prepare("SELECT * FROM orders WHERE tg_user_id = ? AND status = 'paid' ORDER BY paid_at DESC LIMIT 1").bind(userId).first<Order>();
 }
@@ -66,7 +79,7 @@ export async function nextCounter(env: Env, name: string, start = 1): Promise<nu
 }
 
 export type NewOrder = Omit<Order, 'id' | 'code' | 'token' | 'created_at' | 'status' | 'amount_paid' | 'tg_user_id' | 'invite_link' |
-  'joined_group_at' | 'claimed_at' | 'paid_at' | 'reminder_sent_at' | 'cancelled_at' | 'receipt_url' | 'invoice_number' | 'stripe_session_id' | 'method'> & { method?: Order['method'] };
+  'joined_group_at' | 'claimed_at' | 'paid_at' | 'reminder_sent_at' | 'reminder2_sent_at' | 'cancelled_at' | 'receipt_url' | 'invoice_number' | 'stripe_session_id' | 'method'> & { method?: Order['method'] };
 
 export async function createOrder(env: Env, o: NewOrder): Promise<Order> {
   const n = await nextCounter(env, 'order', 101);
