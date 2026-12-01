@@ -20,7 +20,7 @@
           "dirName": "comfyui-runpod-desktop",
           "id": "comfyui-runpod-desktop",
           "type": "cnr",
-          "version": "0.1.9",
+          "version": "0.1.10",
           "enabled": true
         }
       ],
