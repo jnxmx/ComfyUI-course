@@ -1,4 +1,4 @@
-import { exportTimelineMp4, resetFFmpeg } from "./exporter.js";
+import { exportResolveZip, exportTimelineMp4, resetFFmpeg } from "./exporter.js?v=5";
 
 const API_BASE = "https://ensad-finals-api.yakushev-course.workers.dev";
 const PIN_STORAGE_KEY = "ensad_pin";
@@ -12,6 +12,8 @@ const state = {
   clipsByPath: new Map(),
   audiosByPath: new Map(),
   metaCache: new Map(), // path -> { duration, thumb, width, height }
+  mediaBlobCache: new Map(), // path -> { blob, objectUrl }
+  mediaFetchInFlight: new Map(), // path -> Promise<string>
   timeline: {
     clipTrackMuted: false,
     clips: [],
@@ -41,6 +43,7 @@ const el = {
   saveStatus: document.getElementById("save-status"),
   btnRefresh: document.getElementById("btn-refresh"),
   btnLock: document.getElementById("btn-lock"),
+  btnExportResolve: document.getElementById("btn-export-resolve"),
   btnExport: document.getElementById("btn-export"),
 
   clipsCount: document.getElementById("clips-count"),
@@ -101,6 +104,7 @@ const el = {
   playhead: document.getElementById("playhead"),
 
   exportModal: document.getElementById("export-modal"),
+  exportModalTitle: document.getElementById("export-modal-title"),
   exportStep: document.getElementById("export-step"),
   exportProgressFill: document.getElementById("export-progress-fill"),
   exportLog: document.getElementById("export-log"),
@@ -236,7 +240,123 @@ function probeVideoMeta(item) {
     cleanup();
   };
 
-  v.src = item.url;
+  v.src = state.mediaBlobCache.get(item.path)?.objectUrl || item.url;
+}
+
+// Local In-Memory Blob Cache for Zero-Stutter Playback & Instant Export
+function clearMediaBlobCache() {
+  for (const entry of state.mediaBlobCache.values()) {
+    try {
+      URL.revokeObjectURL(entry.objectUrl);
+    } catch {
+      // ignore
+    }
+  }
+  state.mediaBlobCache.clear();
+  state.mediaFetchInFlight.clear();
+  for (const mediaEl of [el.playerA, el.playerB, el.bgAudioEl]) {
+    mediaEl.pause();
+    mediaEl.removeAttribute("src");
+    mediaEl.dataset.loadedUrl = "";
+    mediaEl.load();
+  }
+}
+
+async function ensureMediaCached(path, remoteUrl) {
+  const existing = state.mediaBlobCache.get(path);
+  if (existing) return existing.objectUrl;
+  if (state.mediaFetchInFlight.has(path)) {
+    return state.mediaFetchInFlight.get(path);
+  }
+
+  const expectedSlug = state.activeSlug;
+  const promise = (async () => {
+    try {
+      const res = await fetch(remoteUrl, { mode: "cors" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      if (state.activeSlug !== expectedSlug) {
+        URL.revokeObjectURL(objectUrl);
+        return remoteUrl;
+      }
+      state.mediaBlobCache.set(path, { blob, objectUrl });
+      return objectUrl;
+    } catch (err) {
+      console.warn("Media prefetch failed, keeping streaming URL:", path, err);
+      return remoteUrl;
+    } finally {
+      state.mediaFetchInFlight.delete(path);
+    }
+  })();
+
+  state.mediaFetchInFlight.set(path, promise);
+  return promise;
+}
+
+function getPlayableUrl(path, remoteUrl) {
+  const cached = state.mediaBlobCache.get(path);
+  if (cached) return cached.objectUrl;
+  ensureMediaCached(path, remoteUrl);
+  return remoteUrl;
+}
+
+async function prefetchTimelineMedia(slug) {
+  const items = [];
+  const seen = new Set();
+
+  for (const tlClip of state.timeline.clips || []) {
+    if (seen.has(tlClip.path) || state.mediaBlobCache.has(tlClip.path)) continue;
+    const media = state.clipsByPath.get(tlClip.path);
+    if (media) {
+      seen.add(tlClip.path);
+      items.push({ path: tlClip.path, url: media.url, kind: "clip" });
+    }
+  }
+  if (state.timeline.bgAudio) {
+    const bgPath = state.timeline.bgAudio.path;
+    if (!seen.has(bgPath) && !state.mediaBlobCache.has(bgPath)) {
+      const audio = state.audiosByPath.get(bgPath);
+      if (audio) {
+        seen.add(bgPath);
+        items.push({ path: bgPath, url: audio.url, kind: "audio" });
+      }
+    }
+  }
+
+  if (items.length === 0) return;
+
+  let done = 0;
+  const total = items.length;
+  setSaveBadge("saving", `Caching 0/${total}…`);
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < total) {
+      if (state.activeSlug !== slug) return;
+      const item = items[cursor++];
+      await ensureMediaCached(item.path, item.url);
+      if (state.activeSlug !== slug) return;
+      done++;
+      setSaveBadge("saving", `Caching ${done}/${total}…`);
+    }
+  };
+
+  await Promise.all([worker(), worker(), worker()]);
+  if (state.activeSlug !== slug) return;
+
+  // Upgrade audio element to blob URL if paused
+  if (el.bgAudioEl.paused && state.timeline.bgAudio) {
+    syncBgAudioElement();
+  }
+  // If paused, refresh standby preload with cached blob URL
+  if (!state.isPlaying) {
+    const { segments } = getSegments();
+    if (state.activeSegmentIdx >= 0 && segments.length > 0) {
+      preloadNextSegment(state.activeSegmentIdx + 1, segments);
+    }
+  }
+  setSaveBadge("synced", "Synced");
 }
 
 // Timeline Computation
@@ -331,6 +451,9 @@ function lockApp() {
 
 async function switchProject(slug) {
   pausePlayback();
+  if (state.activeSlug && state.activeSlug !== slug) {
+    clearMediaBlobCache();
+  }
   state.activeSlug = slug;
   if (location.hash !== `#${slug}`) {
     history.replaceState(null, "", `#${slug}`);
@@ -382,6 +505,7 @@ async function loadProject(slug) {
     renderAll();
     seekTo(0, false);
     setSaveBadge("synced", "Synced");
+    prefetchTimelineMedia(slug);
   } catch (err) {
     console.error(err);
     setSaveBadge("error", "Load error");
@@ -567,6 +691,7 @@ function renderTimeline() {
   el.tlZoomLabel.textContent = `${Math.round(visibleSec)}s`;
   el.tlZoom.value = String(Math.round(state.zoomPct));
   el.btnExport.disabled = segments.length === 0;
+  el.btnExportResolve.disabled = segments.length === 0;
   el.previewEmpty.hidden = segments.length > 0;
 
   // Global clip mute button
@@ -812,6 +937,8 @@ function addClipToTimeline(path) {
   };
   state.timeline.clips.push(newClip);
   state.selectedClipId = newClip.id;
+  const media = state.clipsByPath.get(path);
+  if (media) ensureMediaCached(path, media.url);
   renderInspector();
   renderTimeline();
   if (state.timeline.clips.length === 1) {
@@ -829,6 +956,8 @@ function selectBgAudio(path) {
     muted: prev?.muted ?? false,
     loop: prev?.loop ?? true,
   };
+  const audioMeta = state.audiosByPath.get(path);
+  if (audioMeta) ensureMediaCached(path, audioMeta.url);
   syncBgAudioElement();
   renderMediaBin();
   renderTimeline();
@@ -915,12 +1044,21 @@ function loadVideoInto(videoEl, url, seekTime, muted) {
 }
 
 function preloadNextSegment(nextIdx, segments) {
-  if (nextIdx >= segments.length) return;
-  const nextSeg = segments[nextIdx];
+  if (segments.length === 0) return;
+  let targetIdx = nextIdx;
+  if (targetIdx >= segments.length) {
+    if (state.loopPreview && segments.length > 1) {
+      targetIdx = 0;
+    } else {
+      return;
+    }
+  }
+  const nextSeg = segments[targetIdx];
   if (!nextSeg?.media) return;
   const { standby } = getPlayers();
   const muted = Boolean(state.timeline.clipTrackMuted || nextSeg.item.muted);
-  loadVideoInto(standby, nextSeg.media.url, nextSeg.trimStart, muted);
+  const srcUrl = getPlayableUrl(nextSeg.media.path, nextSeg.media.url);
+  loadVideoInto(standby, srcUrl, nextSeg.trimStart, muted);
 }
 
 function syncBgAudioElement() {
@@ -932,9 +1070,10 @@ function syncBgAudioElement() {
     el.bgAudioEl.dataset.loadedUrl = "";
     return;
   }
-  if (el.bgAudioEl.dataset.loadedUrl !== audioMeta.url) {
-    el.bgAudioEl.dataset.loadedUrl = audioMeta.url;
-    el.bgAudioEl.src = audioMeta.url;
+  const srcUrl = getPlayableUrl(audioMeta.path, audioMeta.url);
+  if (el.bgAudioEl.dataset.loadedUrl !== srcUrl) {
+    el.bgAudioEl.dataset.loadedUrl = srcUrl;
+    el.bgAudioEl.src = srcUrl;
     el.bgAudioEl.load();
   }
   el.bgAudioEl.volume = bg.volume ?? 0.8;
@@ -991,9 +1130,10 @@ async function seekTo(globalTime, autoPlay = false) {
   standby.classList.remove("active");
 
   el.previewBuffering.hidden = false;
+  const srcUrl = getPlayableUrl(seg.media.path, seg.media.url);
   await loadVideoInto(
     active,
-    seg.media.url,
+    srcUrl,
     localTime,
     Boolean(state.timeline.clipTrackMuted || seg.item.muted)
   );
@@ -1019,13 +1159,16 @@ async function startPlaybackLoop() {
   active.classList.add("active");
   standby.classList.remove("active");
 
-  if (initialSeg?.media && active.dataset.loadedUrl !== initialSeg.media.url) {
-    await loadVideoInto(
-      active,
-      initialSeg.media.url,
-      initialSeg.trimStart,
-      Boolean(state.timeline.clipTrackMuted || initialSeg.item.muted)
-    );
+  if (initialSeg?.media) {
+    const initUrl = getPlayableUrl(initialSeg.media.path, initialSeg.media.url);
+    if (active.dataset.loadedUrl !== initUrl) {
+      await loadVideoInto(
+        active,
+        initUrl,
+        initialSeg.trimStart,
+        Boolean(state.timeline.clipTrackMuted || initialSeg.item.muted)
+      );
+    }
   }
 
   state.isPlaying = true;
@@ -1074,12 +1217,29 @@ async function startPlaybackLoop() {
     updatePlayhead();
 
     if (localTime >= seg.trimEnd - 0.035 || curVideo.ended) {
-      curVideo.pause();
       const nextIdx = state.activeSegmentIdx + 1;
-      if (nextIdx < curSegs.length) {
-        const nextSeg = curSegs[nextIdx];
-        state.activeSegmentIdx = nextIdx;
+      if (nextIdx < curSegs.length || (state.loopPreview && curSegs.length > 0)) {
+        // Single-clip loop in place (zero reload, zero flicker)
+        if (curSegs.length === 1 && state.loopPreview) {
+          curVideo.currentTime = seg.trimStart;
+          state.currentTime = 0;
+          seekBgAudio(0);
+          renderTransport();
+          updatePlayhead();
+          curVideo.play().catch(() => {});
+          state.rafId = requestAnimationFrame(tick);
+          return;
+        }
+
+        curVideo.pause();
+        const targetIdx = nextIdx < curSegs.length ? nextIdx : 0;
+        const nextSeg = curSegs[targetIdx];
+        state.activeSegmentIdx = targetIdx;
         state.activeSlot = state.activeSlot === 0 ? 1 : 0;
+        if (targetIdx === 0) {
+          state.currentTime = 0;
+          seekBgAudio(0);
+        }
 
         nextVideo.classList.add("active");
         curVideo.classList.remove("active");
@@ -1087,10 +1247,11 @@ async function startPlaybackLoop() {
           state.timeline.clipTrackMuted || nextSeg.item.muted
         );
 
-        if (nextVideo.dataset.loadedUrl !== nextSeg.media.url) {
+        const nextUrl = getPlayableUrl(nextSeg.media.path, nextSeg.media.url);
+        if (nextVideo.dataset.loadedUrl !== nextUrl) {
           await loadVideoInto(
             nextVideo,
-            nextSeg.media.url,
+            nextUrl,
             nextSeg.trimStart,
             nextVideo.muted
           );
@@ -1102,11 +1263,9 @@ async function startPlaybackLoop() {
         } catch {
           // ignore
         }
-        preloadNextSegment(nextIdx + 1, curSegs);
-      } else if (state.loopPreview) {
-        await seekTo(0, true);
-        return;
+        preloadNextSegment(targetIdx + 1, curSegs);
       } else {
+        curVideo.pause();
         pausePlayback();
         await seekTo(0, false);
         return;
@@ -1424,33 +1583,27 @@ function removeSelectedClip() {
 }
 el.inspRemove.onclick = removeSelectedClip;
 
-// Export MP4
-el.btnExport.onclick = async () => {
+// Export Helpers (MP4 + DaVinci Resolve ZIP)
+async function runExportTask(title, initialStep, runner) {
   pausePlayback();
   const controller = new AbortController();
   state.exportAbort = controller;
 
+  el.exportModalTitle.textContent = title;
   el.exportModal.hidden = false;
   el.exportProgressFill.style.width = "0%";
   el.exportPct.textContent = "0%";
-  el.exportStep.textContent = "Starting export…";
+  el.exportStep.textContent = initialStep;
   el.exportLog.textContent = "";
 
   try {
-    await exportTimelineMp4({
-      projectSlug: state.activeSlug,
-      timeline: state.timeline,
-      clipsByPath: state.clipsByPath,
-      audiosByPath: state.audiosByPath,
-      signal: controller.signal,
-      onStatus: ({ step, pct, log }) => {
-        if (step) el.exportStep.textContent = step;
-        if (typeof pct === "number") {
-          el.exportPct.textContent = `${pct}%`;
-          el.exportProgressFill.style.width = `${pct}%`;
-        }
-        if (log) el.exportLog.textContent = log;
-      },
+    await runner(controller.signal, ({ step, pct, log }) => {
+      if (step) el.exportStep.textContent = step;
+      if (typeof pct === "number") {
+        el.exportPct.textContent = `${pct}%`;
+        el.exportProgressFill.style.width = `${pct}%`;
+      }
+      if (log) el.exportLog.textContent = log;
     });
     setTimeout(() => {
       el.exportModal.hidden = true;
@@ -1463,6 +1616,39 @@ el.btnExport.onclick = async () => {
   } finally {
     state.exportAbort = null;
   }
+}
+
+el.btnExport.onclick = () =>
+  runExportTask("Exporting Stitched MP4", "Starting export…", (signal, onStatus) =>
+    exportTimelineMp4({
+      projectSlug: state.activeSlug,
+      timeline: state.timeline,
+      clipsByPath: state.clipsByPath,
+      audiosByPath: state.audiosByPath,
+      mediaBlobCache: state.mediaBlobCache,
+      signal,
+      onStatus,
+    })
+  );
+
+el.btnExportResolve.onclick = () => {
+  const proj = state.projects.find((p) => p.slug === state.activeSlug);
+  return runExportTask(
+    "Exporting DaVinci Resolve Archive",
+    "Preparing FCPXML 1.9 + media…",
+    (signal, onStatus) =>
+      exportResolveZip({
+        projectSlug: state.activeSlug,
+        projectName: proj?.name || state.activeSlug,
+        timeline: state.timeline,
+        clipsByPath: state.clipsByPath,
+        audiosByPath: state.audiosByPath,
+        mediaBlobCache: state.mediaBlobCache,
+        metaCache: state.metaCache,
+        signal,
+        onStatus,
+      })
+  );
 };
 
 el.btnExportCancel.onclick = () => {

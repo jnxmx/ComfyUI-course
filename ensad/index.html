@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ENSAD Finals — Collaborative Video Timeline</title>
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
 <body>
   <!-- PIN Unlock Overlay -->
@@ -41,6 +41,9 @@
         </button>
         <button id="btn-lock" class="btn btn-ghost" title="Lock / Change PIN">
           Lock
+        </button>
+        <button id="btn-export-resolve" class="btn btn-ghost" title="Download ZIP with media and DaVinci Resolve FCPXML timeline" disabled>
+          Resolve ZIP
         </button>
         <button id="btn-export" class="btn btn-primary">
           Export MP4
@@ -87,7 +90,7 @@
             <input
               id="audio-file-input"
               type="file"
-              accept=".mp3,.wav,.m4a,.aac,.ogg,audio/*"
+              accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,audio/*"
               hidden
             />
           </div>
@@ -264,7 +267,7 @@
   <!-- Export Progress Modal -->
   <div id="export-modal" class="overlay" hidden>
     <div class="export-card">
-      <h2>Exporting Stitched MP4</h2>
+      <h2 id="export-modal-title">Exporting Stitched MP4</h2>
       <p id="export-step" class="export-step">Initializing local FFmpeg WASM…</p>
       <div class="progress-bar progress-bar-lg">
         <div id="export-progress-fill" class="progress-fill"></div>
@@ -279,6 +282,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=4"></script>
+  <script type="module" src="app.js?v=5"></script>
 </body>
 </html>

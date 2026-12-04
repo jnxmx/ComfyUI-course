@@ -45,7 +45,7 @@ const PROJECTS: readonly ProjectInfo[] = [
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 const CLIP_EXTS = new Set(['.mp4', '.mov', '.webm']);
-const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg']);
+const AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac']);
 
 function emptyTimeline(): TimelineState {
   return {
