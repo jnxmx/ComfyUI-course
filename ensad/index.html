@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ENSAD Finals — Collaborative Video Timeline</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <!-- PIN Unlock Overlay -->
@@ -184,7 +184,24 @@
               <span id="tl-summary" class="tl-summary">0 clips · 0.0s</span>
             </div>
             <div class="timeline-toolbar-right">
-              <span class="tl-hint">Drag clips to reorder · Click ruler to scrub · Space to play</span>
+              <div class="zoom-controls">
+                <span class="tl-hint">Zoom</span>
+                <span class="zoom-icon" title="Zoom out">−</span>
+                <input
+                  id="tl-zoom"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="100"
+                  title="Zoom timeline (30s to 2min / full)"
+                  class="zoom-slider"
+                />
+                <span class="zoom-icon" title="Zoom in">+</span>
+                <span id="tl-zoom-label" class="tl-zoom-label">30s</span>
+                <button id="btn-zoom-fit" class="btn btn-small btn-ghost" title="Fit all clips">Fit</button>
+              </div>
+              <span class="tl-hint">Drag clips to reorder · Click timeline to scrub · Space to play</span>
             </div>
           </div>
 
@@ -262,6 +279,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>

@@ -2,7 +2,6 @@ import { exportTimelineMp4, resetFFmpeg } from "./exporter.js";
 
 const API_BASE = "https://ensad-finals-api.yakushev-course.workers.dev";
 const PIN_STORAGE_KEY = "ensad_pin";
-const PX_PER_SEC = 44;
 
 const state = {
   pin: localStorage.getItem(PIN_STORAGE_KEY) || "",
@@ -20,6 +19,7 @@ const state = {
     updatedAt: 0,
   },
   selectedClipId: null,
+  zoomPct: 100, // 100 = 30s window, 0 = max(120s, full timeline)
   isPlaying: false,
   loopPreview: true,
   currentTime: 0,
@@ -60,6 +60,7 @@ const el = {
   audioUploadFill: document.getElementById("audio-upload-fill"),
   audiosList: document.getElementById("audios-list"),
 
+  previewStage: document.getElementById("preview-stage"),
   playerA: document.getElementById("player-a"),
   playerB: document.getElementById("player-b"),
   bgAudioEl: document.getElementById("bg-audio-el"),
@@ -84,6 +85,9 @@ const el = {
   inspRemove: document.getElementById("insp-remove"),
 
   tlSummary: document.getElementById("tl-summary"),
+  tlZoom: document.getElementById("tl-zoom"),
+  tlZoomLabel: document.getElementById("tl-zoom-label"),
+  btnZoomFit: document.getElementById("btn-zoom-fit"),
   timelineScroll: document.getElementById("timeline-scroll"),
   timelineGrid: document.getElementById("timeline-grid"),
   timelineRuler: document.getElementById("timeline-ruler"),
@@ -540,11 +544,28 @@ function renderInspector() {
     : "🔊 Clip Audio: On";
 }
 
+function getZoomMetrics(totalDuration) {
+  const scrollW = el.timelineScroll?.clientWidth || 900;
+  const viewportW = Math.max(400, scrollW - 170);
+  const minWin = 30;
+  const maxWin = Math.max(120, Math.ceil((totalDuration || 0) + 4));
+  const pct = Math.max(0, Math.min(100, state.zoomPct));
+  const visibleSec = maxWin - (pct / 100) * (maxWin - minWin);
+  const pxPerSec = viewportW / visibleSec;
+  return { viewportW, minWin, maxWin, visibleSec, pxPerSec };
+}
+
 function renderTimeline() {
   const { segments, totalDuration } = getSegments();
-  const trackWidthPx = Math.max(720, Math.ceil((totalDuration + 4) * PX_PER_SEC));
+  const { viewportW, visibleSec, pxPerSec } = getZoomMetrics(totalDuration);
+  const trackWidthPx = Math.max(
+    viewportW,
+    Math.ceil(Math.max(totalDuration + 4, visibleSec) * pxPerSec)
+  );
 
   el.tlSummary.textContent = `${segments.length} clip${segments.length === 1 ? "" : "s"} · ${totalDuration.toFixed(1)}s`;
+  el.tlZoomLabel.textContent = `${Math.round(visibleSec)}s`;
+  el.tlZoom.value = String(Math.round(state.zoomPct));
   el.btnExport.disabled = segments.length === 0;
   el.previewEmpty.hidden = segments.length > 0;
 
@@ -560,12 +581,12 @@ function renderTimeline() {
   // Ruler
   el.timelineRuler.style.width = `${trackWidthPx}px`;
   el.rulerTicks.innerHTML = "";
-  const totalSecCeil = Math.ceil(trackWidthPx / PX_PER_SEC);
-  const step = totalSecCeil > 45 ? 5 : 2;
+  const totalSecCeil = Math.ceil(trackWidthPx / pxPerSec);
+  const step = pxPerSec >= 24 ? 2 : pxPerSec >= 10 ? 5 : pxPerSec >= 5 ? 10 : 15;
   for (let s = 0; s <= totalSecCeil; s += step) {
     const tick = document.createElement("div");
     tick.className = "ruler-tick";
-    tick.style.left = `${s * PX_PER_SEC}px`;
+    tick.style.left = `${s * pxPerSec}px`;
     tick.textContent = `${s}s`;
     el.rulerTicks.appendChild(tick);
   }
@@ -580,9 +601,10 @@ function renderTimeline() {
     el.trackV1.appendChild(empty);
   } else {
     segments.forEach((seg, idx) => {
+      const w = Math.max(8, seg.dur * pxPerSec);
       const block = document.createElement("div");
-      block.className = `tl-clip${seg.item.id === state.selectedClipId ? " selected" : ""}`;
-      block.style.width = `${Math.max(48, Math.round(seg.dur * PX_PER_SEC))}px`;
+      block.className = `tl-clip${seg.item.id === state.selectedClipId ? " selected" : ""}${w < 90 ? " compact" : ""}${w < 46 ? " tiny" : ""}`;
+      block.style.width = `${w}px`;
       block.draggable = true;
       block.dataset.index = String(idx);
 
@@ -620,13 +642,19 @@ function renderTimeline() {
 
       block.append(info, muteBtn);
 
-      block.onclick = () => {
+      block.onclick = (e) => {
+        const rect = block.getBoundingClientRect();
+        const offsetSec = Math.max(0, e.clientX - rect.left) / pxPerSec;
+        const targetTime = Math.min(
+          seg.endGlobal - 0.01,
+          seg.startGlobal + offsetSec
+        );
         state.selectedClipId = seg.item.id;
         renderInspector();
         renderTimeline();
-        if (!state.isPlaying) {
-          seekTo(seg.startGlobal, false);
-        }
+        const wasPlaying = state.isPlaying;
+        if (wasPlaying) pausePlayback();
+        seekTo(targetTime, wasPlaying);
       };
 
       setupClipDrag(block, idx);
@@ -653,8 +681,8 @@ function renderTimeline() {
     const bar = document.createElement("div");
     bar.className = `tl-audio-bar${bg.muted ? " muted" : ""}`;
     const barWidth = Math.max(
-      260,
-      Math.round(Math.max(totalDuration, 6) * PX_PER_SEC)
+      140,
+      Math.round(Math.max(totalDuration, 6) * pxPerSec)
     );
     bar.style.width = `${barWidth}px`;
 
@@ -714,8 +742,9 @@ function updatePlayhead() {
   }
   el.playhead.hidden = false;
   const headerOffset = 170;
+  const { pxPerSec } = getZoomMetrics(totalDuration);
   const t = Number.isFinite(state.currentTime) ? state.currentTime : 0;
-  el.playhead.style.left = `${headerOffset + t * PX_PER_SEC}px`;
+  el.playhead.style.left = `${headerOffset + t * pxPerSec}px`;
 }
 
 // Drag & Drop Reorder on Timeline
@@ -846,20 +875,32 @@ function loadVideoInto(videoEl, url, seekTime, muted) {
   return new Promise((resolve) => {
     const needSrc = videoEl.dataset.loadedUrl !== url;
     videoEl.muted = muted;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      videoEl.removeEventListener("loadedmetadata", finishSeek);
+      videoEl.removeEventListener("seeked", done);
+      videoEl.removeEventListener("error", done);
+      resolve();
+    };
+    const timer = setTimeout(done, 8000);
 
     const finishSeek = () => {
       if (Math.abs(videoEl.currentTime - seekTime) > 0.04) {
-        const onSeeked = () => {
-          videoEl.removeEventListener("seeked", onSeeked);
-          resolve();
-        };
-        videoEl.addEventListener("seeked", onSeeked, { once: true });
-        videoEl.currentTime = seekTime;
+        videoEl.addEventListener("seeked", done, { once: true });
+        try {
+          videoEl.currentTime = seekTime;
+        } catch {
+          done();
+        }
       } else {
-        resolve();
+        done();
       }
     };
 
+    videoEl.addEventListener("error", done, { once: true });
     if (needSrc) {
       videoEl.dataset.loadedUrl = url;
       videoEl.src = url;
@@ -970,15 +1011,44 @@ async function startPlaybackLoop() {
   const { segments } = getSegments();
   if (segments.length === 0) return;
 
+  if (state.activeSegmentIdx < 0 || state.activeSegmentIdx >= segments.length) {
+    state.activeSegmentIdx = 0;
+  }
+  const initialSeg = segments[state.activeSegmentIdx];
+  const { active, standby } = getPlayers();
+  active.classList.add("active");
+  standby.classList.remove("active");
+
+  if (initialSeg?.media && active.dataset.loadedUrl !== initialSeg.media.url) {
+    await loadVideoInto(
+      active,
+      initialSeg.media.url,
+      initialSeg.trimStart,
+      Boolean(state.timeline.clipTrackMuted || initialSeg.item.muted)
+    );
+  }
+
   state.isPlaying = true;
   renderTransport();
-
-  const { active } = getPlayers();
   applyActiveVideoMute();
+
   try {
     await active.play();
   } catch (err) {
-    console.warn("Video play blocked:", err);
+    console.warn("Video play blocked, retrying muted:", err);
+    if (!active.muted) {
+      active.muted = true;
+      try {
+        await active.play();
+      } catch (err2) {
+        console.warn("Muted video play also failed:", err2);
+        pausePlayback();
+        return;
+      }
+    } else {
+      pausePlayback();
+      return;
+    }
   }
   if (state.timeline.bgAudio && el.bgAudioEl.dataset.loadedUrl) {
     seekBgAudio(state.currentTime);
@@ -1146,6 +1216,12 @@ el.audioFileInput.onchange = () => {
 };
 
 // Transport
+el.previewStage.onclick = () => {
+  if (state.timeline.clips.length > 0) {
+    el.btnPlay.click();
+  }
+};
+
 el.btnPlay.onclick = async () => {
   if (state.isPlaying) {
     pausePlayback();
@@ -1169,11 +1245,36 @@ el.btnLoop.onclick = () => {
   renderTransport();
 };
 
+// Zoom Controls (30s -> 2min / full)
+el.tlZoom.oninput = () => {
+  state.zoomPct = Number(el.tlZoom.value);
+  renderTimeline();
+};
+
+el.btnZoomFit.onclick = () => {
+  const { totalDuration } = getSegments();
+  const { minWin, maxWin } = getZoomMetrics(totalDuration);
+  const targetWin = Math.max(minWin, Math.min(maxWin, Math.ceil(totalDuration + 2)));
+  state.zoomPct =
+    maxWin <= minWin ? 100 : ((maxWin - targetWin) / (maxWin - minWin)) * 100;
+  renderTimeline();
+};
+
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  if (resizeTimer) clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (!el.app.hidden) renderTimeline();
+  }, 100);
+});
+
 // Ruler Scrubbing (click + drag)
 function scrubFromEvent(e) {
+  const { totalDuration } = getSegments();
+  const { pxPerSec } = getZoomMetrics(totalDuration);
   const rect = el.timelineRuler.getBoundingClientRect();
   const x = Math.max(0, e.clientX - rect.left);
-  return x / PX_PER_SEC;
+  return x / pxPerSec;
 }
 
 el.timelineRuler.addEventListener("mousedown", (e) => {
