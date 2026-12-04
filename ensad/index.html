@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ENSAD Finals — Collaborative Video Timeline</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- PIN Unlock Overlay -->
+  <div id="pin-overlay" class="overlay">
+    <form id="pin-form" class="pin-card">
+      <div class="pin-badge">ENSAD // FINALS</div>
+      <h1>Video Timeline Studio</h1>
+      <p>Enter the shared studio PIN to upload clips, edit timelines, and export stitched 1MP MP4s.</p>
+      <div class="pin-input-row">
+        <input
+          id="pin-input"
+          type="password"
+          placeholder="Enter PIN"
+          autocomplete="current-password"
+          required
+        />
+        <button id="pin-submit" type="submit" class="btn btn-primary">Unlock</button>
+      </div>
+      <div id="pin-error" class="pin-error" role="alert" hidden></div>
+    </form>
+  </div>
+
+  <!-- Main Studio Shell -->
+  <div id="app" class="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand">ENSAD // FINALS</span>
+        <nav id="project-tabs" class="project-tabs" aria-label="Projects"></nav>
+      </div>
+      <div class="topbar-right">
+        <span id="save-status" class="status-pill">Synced</span>
+        <button id="btn-refresh" class="btn btn-ghost" title="Reload project files from Hugging Face">
+          ↻ Sync
+        </button>
+        <button id="btn-lock" class="btn btn-ghost" title="Lock / Change PIN">
+          Lock
+        </button>
+        <button id="btn-export" class="btn btn-primary">
+          Export MP4
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Sidebar: Media Bin -->
+      <aside class="media-bin">
+        <section class="bin-section bin-clips">
+          <div class="section-header">
+            <h2>Video Clips</h2>
+            <span id="clips-count" class="count-badge">0</span>
+          </div>
+
+          <div id="clip-dropzone" class="dropzone" tabindex="0" role="button">
+            <input
+              id="clip-file-input"
+              type="file"
+              accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
+              multiple
+              hidden
+            />
+            <div class="dropzone-title">Drop 1MP MP4 clips here</div>
+            <div class="dropzone-sub">5–10s square videos (max 50 MB each) · or click to browse</div>
+          </div>
+
+          <div id="clip-upload-status" class="upload-status" hidden>
+            <div class="upload-status-row">
+              <span id="clip-upload-label">Uploading...</span>
+              <span id="clip-upload-pct">0%</span>
+            </div>
+            <div class="progress-bar"><div id="clip-upload-fill" class="progress-fill"></div></div>
+          </div>
+
+          <div id="clips-list" class="media-list"></div>
+        </section>
+
+        <section class="bin-section bin-audio">
+          <div class="section-header">
+            <h2>Background Audio</h2>
+            <button id="btn-upload-audio" class="btn btn-small">+ Upload</button>
+            <input
+              id="audio-file-input"
+              type="file"
+              accept=".mp3,.wav,.m4a,.aac,.ogg,audio/*"
+              hidden
+            />
+          </div>
+
+          <div id="audio-upload-status" class="upload-status" hidden>
+            <div class="upload-status-row">
+              <span id="audio-upload-label">Uploading audio...</span>
+              <span id="audio-upload-pct">0%</span>
+            </div>
+            <div class="progress-bar"><div id="audio-upload-fill" class="progress-fill"></div></div>
+          </div>
+
+          <div id="audios-list" class="audio-list"></div>
+        </section>
+      </aside>
+
+      <!-- Right Side: Preview + Inspector + Timeline -->
+      <main class="editor-main">
+        <div class="stage-row">
+          <!-- Center: 1:1 Square Monitor -->
+          <section class="monitor-panel">
+            <div class="preview-wrapper">
+              <div id="preview-stage" class="preview-stage">
+                <video id="player-a" class="preview-video" crossorigin="anonymous" playsinline preload="auto"></video>
+                <video id="player-b" class="preview-video" crossorigin="anonymous" playsinline preload="auto"></video>
+                <div id="preview-empty" class="preview-empty">
+                  Add clips from the left bin to start assembling your timeline
+                </div>
+                <div id="preview-buffering" class="preview-buffering" hidden>
+                  Loading clip…
+                </div>
+              </div>
+              <audio id="bg-audio-el" crossorigin="anonymous" preload="auto"></audio>
+            </div>
+
+            <div class="transport-bar">
+              <div class="transport-buttons">
+                <button id="btn-to-start" class="btn btn-icon" title="Jump to start">⏮</button>
+                <button id="btn-play" class="btn btn-primary btn-play" title="Play / Pause (Space)">▶ Play</button>
+                <button id="btn-loop" class="btn btn-ghost btn-toggle" title="Loop playback" aria-pressed="true">↻ Loop</button>
+              </div>
+              <div id="timecode" class="timecode">00:00.0 / 00:00.0</div>
+            </div>
+          </section>
+
+          <!-- Right: Clip Inspector -->
+          <aside class="inspector-panel">
+            <div class="section-header">
+              <h2>Clip Inspector</h2>
+            </div>
+            <div id="inspector-empty" class="inspector-empty">
+              Select a clip on the timeline to trim or mute its audio.
+            </div>
+            <div id="inspector-body" class="inspector-body" hidden>
+              <div class="inspector-clip-name" id="insp-name"></div>
+              <div class="inspector-meta" id="insp-meta"></div>
+
+              <div class="field-group">
+                <div class="field-label-row">
+                  <label for="insp-trim-start">Trim In (s)</label>
+                  <input id="insp-trim-start-num" type="number" step="0.1" min="0" class="num-input" />
+                </div>
+                <input id="insp-trim-start" type="range" step="0.1" min="0" max="10" />
+              </div>
+
+              <div class="field-group">
+                <div class="field-label-row">
+                  <label for="insp-trim-end">Trim Out (s)</label>
+                  <input id="insp-trim-end-num" type="number" step="0.1" min="0.2" class="num-input" />
+                </div>
+                <input id="insp-trim-end" type="range" step="0.1" min="0.2" max="10" />
+              </div>
+
+              <div class="inspector-toggle-row">
+                <button id="insp-mute-clip" class="btn btn-toggle full-width" aria-pressed="false">
+                  🔊 Clip Audio: On
+                </button>
+              </div>
+
+              <div class="inspector-actions">
+                <button id="insp-reset-trim" class="btn btn-ghost">Reset Trim</button>
+                <button id="insp-duplicate" class="btn btn-ghost">Duplicate</button>
+                <button id="insp-remove" class="btn btn-danger">Remove</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <!-- Bottom: Multi-Track Timeline -->
+        <section class="timeline-panel">
+          <div class="timeline-toolbar">
+            <div class="timeline-toolbar-left">
+              <span class="tl-label">TIMELINE</span>
+              <span id="tl-summary" class="tl-summary">0 clips · 0.0s</span>
+            </div>
+            <div class="timeline-toolbar-right">
+              <span class="tl-hint">Drag clips to reorder · Click ruler to scrub · Space to play</span>
+            </div>
+          </div>
+
+          <div class="timeline-scroll" id="timeline-scroll">
+            <div class="timeline-grid" id="timeline-grid">
+              <!-- Time Ruler -->
+              <div class="track-row ruler-row">
+                <div class="track-header ruler-header">Time</div>
+                <div class="track-lane ruler-lane" id="timeline-ruler">
+                  <div id="ruler-ticks" class="ruler-ticks"></div>
+                </div>
+              </div>
+
+              <!-- Track V1: Video Clips -->
+              <div class="track-row">
+                <div class="track-header">
+                  <div class="track-title-row">
+                    <span class="track-badge">V1</span>
+                    <span>Clips</span>
+                  </div>
+                  <button
+                    id="btn-mute-all-clips"
+                    class="btn btn-small btn-toggle"
+                    title="Mute or unmute all video clips' original audio"
+                    aria-pressed="false"
+                  >
+                    🔊 Clips Audio
+                  </button>
+                </div>
+                <div class="track-lane v1-lane" id="track-v1"></div>
+              </div>
+
+              <!-- Track A1: Background Audio -->
+              <div class="track-row">
+                <div class="track-header">
+                  <div class="track-title-row">
+                    <span class="track-badge badge-audio">A1</span>
+                    <span>Music</span>
+                  </div>
+                  <div class="a1-controls">
+                    <button id="btn-bg-mute" class="btn btn-small btn-toggle" title="Mute background audio" aria-pressed="false">🔊</button>
+                    <button id="btn-bg-loop" class="btn btn-small btn-toggle" title="Loop background audio" aria-pressed="true">↻</button>
+                    <input id="bg-volume" type="range" min="0" max="1" step="0.05" value="0.8" title="Background audio volume" class="vol-slider" />
+                  </div>
+                </div>
+                <div class="track-lane a1-lane" id="track-a1"></div>
+              </div>
+
+              <!-- Playhead across all lanes -->
+              <div id="playhead" class="playhead" hidden>
+                <div class="playhead-cap"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Export Progress Modal -->
+  <div id="export-modal" class="overlay" hidden>
+    <div class="export-card">
+      <h2>Exporting Stitched MP4</h2>
+      <p id="export-step" class="export-step">Initializing local FFmpeg WASM…</p>
+      <div class="progress-bar progress-bar-lg">
+        <div id="export-progress-fill" class="progress-fill"></div>
+      </div>
+      <div class="export-meta-row">
+        <span id="export-log" class="export-log">Preparing…</span>
+        <span id="export-pct" class="export-pct">0%</span>
+      </div>
+      <div class="export-actions">
+        <button id="btn-export-cancel" class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+name = "ensad-finals-api"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+[[kv_namespaces]]
+binding = "ENSAD_KV"
+id = "448e57693148457382f1b66548811b90"
+
+[vars]
+HF_REPO = "spikedrop/ensad-finals"
