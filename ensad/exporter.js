@@ -521,18 +521,18 @@ function probeMediaDuration(bytes, mimeType, isVideo) {
 }
 
 function buildFcpxml({ projectName, timeline, clipAssets, bgAudioAsset }) {
-  const fps = 30;
+  const fps = 24;
   const assetLines = [];
   for (const a of clipAssets.values()) {
     const durFrames = Math.max(6, toFrames(a.duration, fps));
     assetLines.push(
-      `    <asset id="${a.id}" name="${escapeXml(a.cleanName)}" src="file://./media/${encodeURIComponent(a.archiveFileName)}" start="0/${fps}s" duration="${durFrames}/${fps}s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"/>`
+      `    <asset id="${a.id}" name="${escapeXml(a.archiveFileName)}" src="file://./media/${encodeURIComponent(a.archiveFileName)}" start="0/${fps}s" duration="${durFrames}/${fps}s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"/>`
     );
   }
   if (bgAudioAsset) {
     const audioFrames = Math.max(fps, toFrames(bgAudioAsset.duration, fps));
     assetLines.push(
-      `    <asset id="${bgAudioAsset.id}" name="${escapeXml(bgAudioAsset.cleanName)}" src="file://./media/${encodeURIComponent(bgAudioAsset.archiveFileName)}" start="0/${fps}s" duration="${audioFrames}/${fps}s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"/>`
+      `    <asset id="${bgAudioAsset.id}" name="${escapeXml(bgAudioAsset.archiveFileName)}" src="file://./media/${encodeURIComponent(bgAudioAsset.archiveFileName)}" start="0/${fps}s" duration="${audioFrames}/${fps}s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"/>`
     );
   }
 
@@ -628,7 +628,7 @@ function buildFcpxml({ projectName, timeline, clipAssets, bgAudioAsset }) {
     `<!DOCTYPE fcpxml>`,
     `<fcpxml version="1.9">`,
     `  <resources>`,
-    `    <format id="r1" name="FFVideoFormat1024x1024p30" frameDuration="100/3000s" width="1024" height="1024"/>`,
+    `    <format id="r1" name="FFVideoFormat1024x1024p24" frameDuration="100/2400s" width="1024" height="1024"/>`,
     ...assetLines,
     `  </resources>`,
     `  <library>`,
@@ -772,16 +772,19 @@ export async function exportResolveZip({
   });
 
   const readme = [
-    `ENSAD Finals — DaVinci Resolve Project Archive (${projectName || projectSlug})`,
+    `ENSAD Finals — Archive DaVinci Resolve (${projectName || projectSlug})`,
     ``,
-    `How to open in DaVinci Resolve:`,
-    `1. Unzip this archive completely into a folder.`,
-    `2. Open DaVinci Resolve and create or open a project.`,
-    `3. Go to File -> Import -> Timeline... (Cmd+Shift+I).`,
-    `4. Select "${rootDir}/timeline.fcpxml".`,
-    `5. If Resolve asks to locate clips, point it to the "${rootDir}/media/" folder.`,
+    `Comment ouvrir sans erreur de chemin manquant :`,
+    `1. Décompressez complètement cette archive .zip.`,
+    `2. Dans DaVinci Resolve, créez un nouveau projet et ouvrez les réglages (engrenage en bas à droite -> Master Settings) :`,
+    `   - Timeline resolution : 1024 x 1024`,
+    `   - Timeline frame rate : 24 fps`,
+    `   Puis cliquez sur Save.`,
+    `3. Glissez tout le contenu du dossier "${rootDir}/media/" dans le Media Pool de Resolve.`,
+    `4. Allez dans File -> Import -> Timeline... (Cmd+Shift+I / Ctrl+Shift+I) et sélectionnez "${rootDir}/timeline.fcpxml".`,
+    `5. Dans la fenêtre Load XML, décochez "Automatically import source clips into media pool", puis cliquez sur OK.`,
     ``,
-    `Timeline format: 1024x1024 @ 30 fps (FCPXML 1.9).`,
+    `Format de timeline : 1024x1024 @ 24 fps (FCPXML 1.9).`,
     ``,
   ].join("\n");
 

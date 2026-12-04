@@ -1,4 +1,4 @@
-import { exportResolveZip, exportTimelineMp4, resetFFmpeg } from "./exporter.js?v=5";
+import { exportResolveZip, exportTimelineMp4, resetFFmpeg } from "./exporter.js?v=6";
 
 const API_BASE = "https://ensad-finals-api.yakushev-course.workers.dev";
 const PIN_STORAGE_KEY = "ensad_pin";
@@ -109,6 +109,7 @@ const el = {
   exportProgressFill: document.getElementById("export-progress-fill"),
   exportLog: document.getElementById("export-log"),
   exportPct: document.getElementById("export-pct"),
+  exportResolveGuide: document.getElementById("export-resolve-guide"),
   btnExportCancel: document.getElementById("btn-export-cancel"),
 };
 
@@ -1584,12 +1585,20 @@ function removeSelectedClip() {
 el.inspRemove.onclick = removeSelectedClip;
 
 // Export Helpers (MP4 + DaVinci Resolve ZIP)
-async function runExportTask(title, initialStep, runner) {
+async function runExportTask(
+  title,
+  initialStep,
+  runner,
+  { showResolveGuide = false, keepOpenOnComplete = false } = {}
+) {
   pausePlayback();
   const controller = new AbortController();
   state.exportAbort = controller;
 
   el.exportModalTitle.textContent = title;
+  el.exportResolveGuide.hidden = !showResolveGuide;
+  el.btnExportCancel.textContent = "Cancel";
+  el.btnExportCancel.className = "btn btn-ghost";
   el.exportModal.hidden = false;
   el.exportProgressFill.style.width = "0%";
   el.exportPct.textContent = "0%";
@@ -1605,9 +1614,15 @@ async function runExportTask(title, initialStep, runner) {
       }
       if (log) el.exportLog.textContent = log;
     });
-    setTimeout(() => {
-      el.exportModal.hidden = true;
-    }, 800);
+    if (keepOpenOnComplete) {
+      el.exportStep.textContent = "Archive téléchargée ! Suivez les étapes ci-dessous :";
+      el.btnExportCancel.textContent = "Fermer";
+      el.btnExportCancel.className = "btn btn-primary";
+    } else {
+      setTimeout(() => {
+        el.exportModal.hidden = true;
+      }, 800);
+    }
   } catch (err) {
     if (err.name !== "AbortError") {
       alert(`Export failed: ${err.message}`);
@@ -1634,8 +1649,8 @@ el.btnExport.onclick = () =>
 el.btnExportResolve.onclick = () => {
   const proj = state.projects.find((p) => p.slug === state.activeSlug);
   return runExportTask(
-    "Exporting DaVinci Resolve Archive",
-    "Preparing FCPXML 1.9 + media…",
+    "Préparation de l'archive DaVinci Resolve",
+    "Préparation des médias et du fichier FCPXML (1024×1024 · 24 fps)…",
     (signal, onStatus) =>
       exportResolveZip({
         projectSlug: state.activeSlug,
@@ -1647,7 +1662,8 @@ el.btnExportResolve.onclick = () => {
         metaCache: state.metaCache,
         signal,
         onStatus,
-      })
+      }),
+    { showResolveGuide: true, keepOpenOnComplete: true }
   );
 };
 
