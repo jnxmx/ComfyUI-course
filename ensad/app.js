@@ -260,6 +260,8 @@ function getSegments() {
       media: state.clipsByPath.get(item.path),
       startGlobal: cursor,
       endGlobal: cursor + bounds.dur,
+      trimStart: bounds.start,
+      trimEnd: bounds.end,
       ...bounds,
     });
     cursor += bounds.dur;
@@ -712,7 +714,8 @@ function updatePlayhead() {
   }
   el.playhead.hidden = false;
   const headerOffset = 170;
-  el.playhead.style.left = `${headerOffset + state.currentTime * PX_PER_SEC}px`;
+  const t = Number.isFinite(state.currentTime) ? state.currentTime : 0;
+  el.playhead.style.left = `${headerOffset + t * PX_PER_SEC}px`;
 }
 
 // Drag & Drop Reorder on Timeline
@@ -940,7 +943,8 @@ async function seekTo(globalTime, autoPlay = false) {
   updatePlayhead();
 
   if (!seg.media) return;
-  const localTime = seg.trimStart + (clamped - seg.startGlobal);
+  const rawLocal = seg.trimStart + (clamped - seg.startGlobal);
+  const localTime = Number.isFinite(rawLocal) ? rawLocal : 0;
   const { active, standby } = getPlayers();
   active.classList.add("active");
   standby.classList.remove("active");
@@ -1165,14 +1169,32 @@ el.btnLoop.onclick = () => {
   renderTransport();
 };
 
-// Ruler Scrubbing
-el.timelineRuler.addEventListener("mousedown", (e) => {
+// Ruler Scrubbing (click + drag)
+function scrubFromEvent(e) {
   const rect = el.timelineRuler.getBoundingClientRect();
   const x = Math.max(0, e.clientX - rect.left);
-  const t = x / PX_PER_SEC;
+  return x / PX_PER_SEC;
+}
+
+el.timelineRuler.addEventListener("mousedown", (e) => {
+  e.preventDefault();
   const wasPlaying = state.isPlaying;
   pausePlayback();
-  seekTo(t, wasPlaying);
+  seekTo(scrubFromEvent(e), false);
+
+  const onMove = (moveEvt) => {
+    seekTo(scrubFromEvent(moveEvt), false);
+  };
+  const onUp = (upEvt) => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    if (wasPlaying) {
+      seekTo(scrubFromEvent(upEvt), true);
+    }
+  };
+
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
 });
 
 // Track V1 & A1 Controls
