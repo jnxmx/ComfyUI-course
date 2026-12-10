@@ -1,4 +1,4 @@
-import { exportResolveZip, exportTimelineMp4, resetFFmpeg } from "./exporter.js?v=6";
+import { exportResolveZip, exportTimelineMp4, resetFFmpeg } from "./exporter.js?v=7";
 
 const API_BASE = "https://ensad-finals-api.yakushev-course.workers.dev";
 const PIN_STORAGE_KEY = "ensad_pin";

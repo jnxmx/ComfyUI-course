@@ -1,9 +1,11 @@
 let ffmpegInstance = null;
 let ffmpegLoaded = false;
+let activeLogHandler = null;
+let activeProgressHandler = null;
 
 const CORE_CDN_BASE = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm";
 
-async function getFFmpeg(onLog, onProgress) {
+async function getFFmpeg() {
   if (!ffmpegInstance) {
     const [{ FFmpeg }, { toBlobURL }] = await Promise.all([
       import("./vendor/ffmpeg/index.js"),
@@ -11,11 +13,11 @@ async function getFFmpeg(onLog, onProgress) {
     ]);
     const ff = new FFmpeg();
     ff.on("log", ({ message }) => {
-      if (onLog) onLog(message);
+      if (activeLogHandler) activeLogHandler(message);
     });
     ff.on("progress", ({ progress }) => {
-      if (onProgress && Number.isFinite(progress)) {
-        onProgress(Math.max(0, Math.min(1, progress)));
+      if (activeProgressHandler && Number.isFinite(progress)) {
+        activeProgressHandler(Math.max(0, Math.min(1, progress)));
       }
     });
     const coreURL = await toBlobURL(`${CORE_CDN_BASE}/ffmpeg-core.js`, "text/javascript");
@@ -28,6 +30,8 @@ async function getFFmpeg(onLog, onProgress) {
 }
 
 export function resetFFmpeg() {
+  activeLogHandler = null;
+  activeProgressHandler = null;
   if (ffmpegInstance) {
     try {
       ffmpegInstance.terminate();
@@ -64,6 +68,22 @@ function parseDurationFromLogs(logs) {
   return 5;
 }
 
+async function readMediaBytes(path, url, mediaBlobCache, signal) {
+  const cached = mediaBlobCache?.get(path);
+  if (cached?.blob) {
+    return new Uint8Array(await cached.blob.arrayBuffer());
+  }
+  return fetchBytes(url, signal);
+}
+
+async function safeDelete(ff, name) {
+  try {
+    await ff.deleteFile(name);
+  } catch {
+    // ignore
+  }
+}
+
 export async function exportTimelineMp4({
   projectSlug,
   timeline,
@@ -77,79 +97,26 @@ export async function exportTimelineMp4({
     throw new Error("Timeline is empty.");
   }
 
-  let logHook = null;
-  let progressHook = null;
-
-  onStatus({ step: "Loading FFmpeg WASM engine…", pct: 4, log: "Downloading ffmpeg-core.wasm (~31 MB, cached by browser)" });
-  const ff = await getFFmpeg(
-    (msg) => logHook && logHook(msg),
-    (p) => progressHook && progressHook(p)
-  );
+  onStatus({
+    step: "Loading FFmpeg WASM engine…",
+    pct: 4,
+    log: "Downloading ffmpeg-core.wasm (~31 MB, cached by browser)",
+  });
+  const ff = await getFFmpeg();
 
   if (signal?.aborted) {
     throw new DOMException("Export cancelled", "AbortError");
   }
 
-  const createdFiles = [];
+  const createdFiles = new Set();
   try {
-    // 1. Download unique video clips
     const uniqueClipPaths = [...new Set(timeline.clips.map((c) => c.path))];
-    const localClipName = new Map();
-    const totalDownloads =
-      uniqueClipPaths.length +
-      (timeline.bgAudio && !timeline.bgAudio.muted ? 1 : 0);
-    let downloadedCount = 0;
-
-    for (let i = 0; i < uniqueClipPaths.length; i++) {
-      const path = uniqueClipPaths[i];
-      const meta = clipsByPath.get(path);
-      if (!meta) throw new Error(`Missing source clip: ${path}`);
-      const ext = getExt(path, ".mp4");
-      const vfsName = `src_clip_${i}${ext}`;
-      onStatus({
-        step: `Downloading clips (${downloadedCount + 1}/${totalDownloads})…`,
-        pct: 8 + Math.round((downloadedCount / Math.max(1, totalDownloads)) * 27),
-        log: meta.displayName || meta.name,
-      });
-      const cached = mediaBlobCache?.get(path);
-      const bytes = cached?.blob
-        ? new Uint8Array(await cached.blob.arrayBuffer())
-        : await fetchBytes(meta.url, signal);
-      await ff.writeFile(vfsName, bytes);
-      createdFiles.push(vfsName);
-      localClipName.set(path, vfsName);
-      downloadedCount++;
-    }
-
-    // 2. Download optional background audio
     const hasBgAudio = Boolean(
       timeline.bgAudio &&
         !timeline.bgAudio.muted &&
         audiosByPath.has(timeline.bgAudio.path)
     );
-    let bgVfsName = null;
-    if (hasBgAudio) {
-      const audioMeta = audiosByPath.get(timeline.bgAudio.path);
-      const ext = getExt(audioMeta.path, ".mp3");
-      bgVfsName = `src_bg${ext}`;
-      onStatus({
-        step: `Downloading background audio (${downloadedCount + 1}/${totalDownloads})…`,
-        pct: 8 + Math.round((downloadedCount / Math.max(1, totalDownloads)) * 27),
-        log: audioMeta.displayName || audioMeta.name,
-      });
-      const cachedAudio = mediaBlobCache?.get(audioMeta.path);
-      const bytes = cachedAudio?.blob
-        ? new Uint8Array(await cachedAudio.blob.arrayBuffer())
-        : await fetchBytes(audioMeta.url, signal);
-      await ff.writeFile(bgVfsName, bytes);
-      createdFiles.push(bgVfsName);
-    }
 
-    if (signal?.aborted) {
-      throw new DOMException("Export cancelled", "AbortError");
-    }
-
-    // 3. Check if fast stream-copy path is eligible
     const allMp4 = uniqueClipPaths.every((p) => getExt(p, "") === ".mp4");
     const anyTrimmed = timeline.clips.some((c) => {
       const meta = clipsByPath.get(c.path);
@@ -164,7 +131,26 @@ export async function exportTimelineMp4({
     const noClipsMuted =
       !timeline.clipTrackMuted && timeline.clips.every((c) => !c.muted);
 
+    // 1. Fast stream-copy path (only when no trims, no bg audio, all MP4, uniform mute state)
     if (!hasBgAudio && allMp4 && !anyTrimmed && (allClipsMuted || noClipsMuted)) {
+      const localClipName = new Map();
+      for (let i = 0; i < uniqueClipPaths.length; i++) {
+        if (signal?.aborted) throw new DOMException("Export cancelled", "AbortError");
+        const path = uniqueClipPaths[i];
+        const meta = clipsByPath.get(path);
+        if (!meta) throw new Error(`Missing source clip: ${path}`);
+        const vfsName = `fast_clip_${i}.mp4`;
+        onStatus({
+          step: `Preparing clips (${i + 1}/${uniqueClipPaths.length})…`,
+          pct: 8 + Math.round((i / Math.max(1, uniqueClipPaths.length)) * 30),
+          log: meta.displayName || meta.name,
+        });
+        const bytes = await readMediaBytes(path, meta.url, mediaBlobCache, signal);
+        await ff.writeFile(vfsName, bytes);
+        createdFiles.add(vfsName);
+        localClipName.set(path, vfsName);
+      }
+
       onStatus({
         step: "Trying fast stream-copy stitch…",
         pct: 45,
@@ -174,7 +160,7 @@ export async function exportTimelineMp4({
         .map((c) => `file '${localClipName.get(c.path)}'`)
         .join("\n");
       await ff.writeFile("list.txt", new TextEncoder().encode(listContent));
-      createdFiles.push("list.txt");
+      createdFiles.add("list.txt");
 
       const fastArgs = [
         "-f",
@@ -190,11 +176,12 @@ export async function exportTimelineMp4({
         "+faststart",
         "output.mp4",
       ];
-      logHook = (m) =>
+      activeLogHandler = (m) =>
         onStatus({ step: "Fast-stitching MP4…", pct: 70, log: m });
+      activeProgressHandler = null;
       const exitCode = await ff.exec(fastArgs);
       if (exitCode === 0) {
-        createdFiles.push("output.mp4");
+        createdFiles.add("output.mp4");
         const outBytes = await ff.readFile("output.mp4");
         if (outBytes && outBytes.length > 1000) {
           onStatus({ step: "Done!", pct: 100, log: "Fast stitch succeeded" });
@@ -202,42 +189,58 @@ export async function exportTimelineMp4({
           return;
         }
       }
-      // Remove partial output if fast path failed
-      try {
-        await ff.deleteFile("output.mp4");
-      } catch {
-        // ignore
+      // Clean up fast-path files before falling back so WASM MEMFS stays small
+      await safeDelete(ff, "output.mp4");
+      await safeDelete(ff, "list.txt");
+      createdFiles.delete("output.mp4");
+      createdFiles.delete("list.txt");
+      for (const f of localClipName.values()) {
+        await safeDelete(ff, f);
+        createdFiles.delete(f);
       }
     }
 
-    // 4. Probe unique clips for audio stream presence & fallback duration
-    onStatus({
-      step: "Inspecting clip streams…",
-      pct: 40,
-      log: "Checking audio tracks and durations",
-    });
+    // 2. Two-stage constant-RAM render (one clip at a time -> stream-copy concat + optional bg audio)
+    const n = timeline.clips.length;
     const probeInfo = new Map();
-    for (const path of uniqueClipPaths) {
-      const vfsName = localClipName.get(path);
-      const logs = [];
-      logHook = (m) => logs.push(m);
-      await ff.exec(["-i", vfsName]);
-      const hasAudio = logs.some((l) => /Stream #0:\d+.*Audio:/.test(l));
-      const meta = clipsByPath.get(path);
-      const duration = meta?.duration > 0 ? meta.duration : parseDurationFromLogs(logs);
-      probeInfo.set(path, { hasAudio, duration });
-    }
-
-    // 5. Full normalized render & audio mix
-    const inputArgs = [];
-    const filterParts = [];
-    const concatRefs = [];
+    const segmentFiles = [];
     let totalDur = 0;
-    let anyClipHasActiveAudio = false;
 
-    for (let i = 0; i < timeline.clips.length; i++) {
+    for (let i = 0; i < n; i++) {
+      if (signal?.aborted) throw new DOMException("Export cancelled", "AbortError");
       const clip = timeline.clips[i];
-      const vfsName = localClipName.get(clip.path);
+      const meta = clipsByPath.get(clip.path);
+      if (!meta) throw new Error(`Missing source clip: ${clip.path}`);
+
+      const ext = getExt(clip.path, ".mp4");
+      const curIn = `cur_in_${i}${ext}`;
+      const segOut = `seg_${i}.mp4`;
+
+      const basePct = 10 + Math.round((i / n) * 76);
+      const nextPct = 10 + Math.round(((i + 1) / n) * 76);
+      const clipLabel = meta.displayName || meta.name;
+
+      onStatus({
+        step: `Encoding clip ${i + 1}/${n}…`,
+        pct: basePct,
+        log: clipLabel,
+      });
+
+      const bytes = await readMediaBytes(clip.path, meta.url, mediaBlobCache, signal);
+      await ff.writeFile(curIn, bytes);
+      createdFiles.add(curIn);
+
+      if (!probeInfo.has(clip.path)) {
+        const probeLogs = [];
+        activeLogHandler = (m) => probeLogs.push(m);
+        activeProgressHandler = null;
+        await ff.exec(["-i", curIn]);
+        const hasAudio = probeLogs.some((l) => /Stream #0:\d+.*Audio:/.test(l));
+        const duration =
+          meta?.duration > 0 ? meta.duration : parseDurationFromLogs(probeLogs);
+        probeInfo.set(clip.path, { hasAudio, duration });
+      }
+
       const info = probeInfo.get(clip.path);
       const srcDur = info.duration || 5;
       const start = Math.max(0, Math.min(srcDur - 0.2, clip.trimStart || 0));
@@ -248,122 +251,247 @@ export async function exportTimelineMp4({
       const dur = Math.max(0.2, end - start);
       totalDur += dur;
 
-      inputArgs.push("-ss", start.toFixed(3), "-t", dur.toFixed(3), "-i", vfsName);
-      filterParts.push(
-        `[${i}:v]scale=1024:1024:force_original_aspect_ratio=decrease,pad=1024:1024:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
-      );
+      const vf =
+        "scale=1024:1024:force_original_aspect_ratio=decrease,pad=1024:1024:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=24,format=yuv420p,setpts=PTS-STARTPTS";
+      const keepClipAudio = !allClipsMuted && !clip.muted && info.hasAudio;
 
-      const keepClipAudio =
-        !timeline.clipTrackMuted && !clip.muted && info.hasAudio;
-      if (keepClipAudio) {
-        anyClipHasActiveAudio = true;
-        filterParts.push(
-          `[${i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=0:${dur.toFixed(3)}[a${i}]`
-        );
-      } else {
-        filterParts.push(
-          `anullsrc=r=48000:cl=stereo,atrim=0:${dur.toFixed(3)}[a${i}]`
-        );
-      }
-      concatRefs.push(`[v${i}][a${i}]`);
-    }
-
-    const n = timeline.clips.length;
-    filterParts.push(`${concatRefs.join("")}concat=n=${n}:v=1:a=1[vout][aclips]`);
-
-    let audioMapLabel = null;
-    if (hasBgAudio && bgVfsName) {
-      const bgIdx = n;
-      const bg = timeline.bgAudio;
-      if (bg.loop) {
-        inputArgs.push("-stream_loop", "-1");
-      }
-      inputArgs.push(
+      const segArgs = [
         "-ss",
-        Math.max(0, bg.offset || 0).toFixed(3),
+        start.toFixed(3),
         "-t",
-        totalDur.toFixed(3),
+        dur.toFixed(3),
         "-i",
-        bgVfsName
-      );
-      filterParts.push(
-        `[${bgIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=${(bg.volume ?? 0.8).toFixed(2)},apad,atrim=0:${totalDur.toFixed(3)}[abg]`
+        curIn,
+      ];
+
+      if (allClipsMuted) {
+        segArgs.push("-vf", vf, "-an");
+      } else if (keepClipAudio) {
+        segArgs.push(
+          "-filter_complex",
+          `[0:v]${vf}[vout];[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=0:${dur.toFixed(3)}[aout]`,
+          "-map",
+          "[vout]",
+          "-map",
+          "[aout]",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2"
+        );
+      } else {
+        segArgs.push(
+          "-filter_complex",
+          `[0:v]${vf}[vout];anullsrc=r=48000:cl=stereo,atrim=0:${dur.toFixed(3)}[aout]`,
+          "-map",
+          "[vout]",
+          "-map",
+          "[aout]",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-ar",
+          "48000",
+          "-ac",
+          "2"
+        );
+      }
+
+      segArgs.push(
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "48",
+        "-video_track_timescale",
+        "24000",
+        segOut
       );
 
-      if (anyClipHasActiveAudio) {
-        filterParts.push(
-          `[aclips][abg]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`
-        );
-        audioMapLabel = "[aout]";
-      } else {
-        audioMapLabel = "[abg]";
+      const recentLogs = [];
+      activeLogHandler = (m) => {
+        recentLogs.push(m);
+        if (recentLogs.length > 12) recentLogs.shift();
+      };
+      activeProgressHandler = (p) => {
+        onStatus({
+          step: `Encoding clip ${i + 1}/${n}…`,
+          pct: Math.min(nextPct, basePct + Math.round(p * (nextPct - basePct))),
+          log: clipLabel,
+        });
+      };
+
+      const segCode = await ff.exec(segArgs);
+      await safeDelete(ff, curIn);
+      createdFiles.delete(curIn);
+
+      if (signal?.aborted) throw new DOMException("Export cancelled", "AbortError");
+      if (segCode !== 0) {
+        const tail = recentLogs.slice(-3).join(" | ");
+        throw new Error(`FFmpeg failed on clip ${i + 1} (${clipLabel}): ${tail || `exit ${segCode}`}`);
       }
-    } else if (anyClipHasActiveAudio) {
-      audioMapLabel = "[aclips]";
+
+      createdFiles.add(segOut);
+      segmentFiles.push(segOut);
     }
 
-    const renderArgs = [
-      ...inputArgs,
-      "-filter_complex",
-      filterParts.join(";"),
-      "-map",
-      "[vout]",
-      ...(audioMapLabel ? ["-map", audioMapLabel] : ["-an"]),
-      "-c:v",
-      "libx264",
-      "-preset",
-      "veryfast",
-      "-crf",
-      "20",
-      "-pix_fmt",
-      "yuv420p",
-      ...(audioMapLabel ? ["-c:a", "aac", "-b:a", "192k"] : []),
-      "-movflags",
-      "+faststart",
-      "output.mp4",
-    ];
-
+    // 3. Concat normalized segments (+ optional background audio mix)
     onStatus({
-      step: "Rendering 1024×1024 MP4 locally…",
-      pct: 45,
-      log: `Encoding ${n} clips (${totalDur.toFixed(1)}s total)`,
+      step: hasBgAudio ? "Mixing audio & stitching…" : "Stitching final MP4…",
+      pct: 90,
+      log: `${n} clips (${totalDur.toFixed(1)}s total)`,
     });
 
-    let lastLog = "Encoding video…";
-    logHook = (m) => {
-      lastLog = m;
+    const segsTxt = segmentFiles.map((f) => `file '${f}'`).join("\n");
+    await ff.writeFile("segs.txt", new TextEncoder().encode(segsTxt));
+    createdFiles.add("segs.txt");
+
+    let finalArgs;
+    if (!hasBgAudio) {
+      finalArgs = [
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        "segs.txt",
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        "output.mp4",
+      ];
+    } else {
+      const audioMeta = audiosByPath.get(timeline.bgAudio.path);
+      const bgExt = getExt(audioMeta.path, ".mp3");
+      const bgVfsName = `src_bg${bgExt}`;
+      const bgBytes = await readMediaBytes(
+        audioMeta.path,
+        audioMeta.url,
+        mediaBlobCache,
+        signal
+      );
+      await ff.writeFile(bgVfsName, bgBytes);
+      createdFiles.add(bgVfsName);
+
+      const bg = timeline.bgAudio;
+      const vol = (bg.volume ?? 0.8).toFixed(2);
+      const bgOffset = Math.max(0, bg.offset || 0).toFixed(3);
+      const totalStr = totalDur.toFixed(3);
+
+      const bgInputFlags = [
+        ...(bg.loop ? ["-stream_loop", "-1"] : []),
+        "-ss",
+        bgOffset,
+        "-t",
+        totalStr,
+        "-i",
+        bgVfsName,
+      ];
+
+      if (allClipsMuted) {
+        finalArgs = [
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          "segs.txt",
+          ...bgInputFlags,
+          "-map",
+          "0:v",
+          "-map",
+          "1:a",
+          "-c:v",
+          "copy",
+          "-af",
+          `aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=${vol},apad,atrim=0:${totalStr}`,
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-movflags",
+          "+faststart",
+          "output.mp4",
+        ];
+      } else {
+        finalArgs = [
+          "-f",
+          "concat",
+          "-safe",
+          "0",
+          "-i",
+          "segs.txt",
+          ...bgInputFlags,
+          "-filter_complex",
+          `[0:a]aformat=sample_rates=48000:channel_layouts=stereo[ac];[1:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=${vol},apad,atrim=0:${totalStr}[abg];[ac][abg]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+          "-map",
+          "0:v",
+          "-map",
+          "[aout]",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "192k",
+          "-movflags",
+          "+faststart",
+          "output.mp4",
+        ];
+      }
+    }
+
+    const concatLogs = [];
+    activeLogHandler = (m) => {
+      concatLogs.push(m);
+      if (concatLogs.length > 12) concatLogs.shift();
     };
-    progressHook = (p) => {
-      const pct = 45 + Math.round(p * 52);
+    activeProgressHandler = (p) => {
       onStatus({
-        step: "Rendering 1024×1024 MP4 locally…",
-        pct: Math.min(97, pct),
-        log: lastLog,
+        step: hasBgAudio ? "Mixing audio & stitching…" : "Stitching final MP4…",
+        pct: Math.min(98, 90 + Math.round(p * 8)),
+        log: concatLogs[concatLogs.length - 1] || "Finalizing MP4…",
       });
     };
 
-    const code = await ff.exec(renderArgs);
+    const code = await ff.exec(finalArgs);
     if (signal?.aborted) {
       throw new DOMException("Export cancelled", "AbortError");
     }
     if (code !== 0) {
-      throw new Error(`FFmpeg render failed (exit ${code}): ${lastLog}`);
+      const tail = concatLogs.slice(-3).join(" | ");
+      throw new Error(`FFmpeg stitch failed (exit ${code}): ${tail}`);
     }
 
-    createdFiles.push("output.mp4");
+    createdFiles.add("output.mp4");
     const outBytes = await ff.readFile("output.mp4");
     onStatus({ step: "Complete!", pct: 100, log: "Downloading MP4…" });
     triggerDownload(outBytes, `${projectSlug}-final.mp4`);
+  } catch (err) {
+    if (err?.name !== "AbortError") {
+      // Reset worker if WASM aborted/corrupted so subsequent exports recover cleanly
+      if (String(err?.message || "").includes("Aborted") || String(err?.name || "") === "RuntimeError") {
+        resetFFmpeg();
+      }
+    }
+    throw err;
   } finally {
-    logHook = null;
-    progressHook = null;
-    if (ffmpegLoaded) {
+    activeLogHandler = null;
+    activeProgressHandler = null;
+    if (ffmpegLoaded && ffmpegInstance) {
       for (const f of createdFiles) {
-        try {
-          await ff.deleteFile(f);
-        } catch {
-          // ignore
-        }
+        await safeDelete(ff, f);
       }
     }
   }
